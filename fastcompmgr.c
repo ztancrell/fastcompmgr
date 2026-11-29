@@ -122,8 +122,17 @@ conv *gaussian_map;
  * event is still processed in order. */
 #define EVENT_BATCH_MAX 128
 
+/* Bounds on what any X client can make us do.  A WM_STATE client sits one or
+ * two levels below its frame, and the first known window type wins. */
+#define MAX_CLIENT_DEPTH 8
+#define MAX_WINTYPE_ATOMS 32
+#define MAX_EXPOSE_RECTS 256
+
 static void
 determine_mode(Display *dpy, win *w);
+
+static void
+destroy_win(Display *dpy, Window id, Bool fade);
 static bool
 is_gtk_frame_extent(Display *dpy, Window w);
 
@@ -1129,7 +1138,7 @@ border_size(Display *dpy, win *w) {
 }
 
 static Window
-find_client_win(Display *dpy, Window win) {
+find_client_win(Display *dpy, Window win, int depth) {
   Window root, parent;
   Window *children;
   unsigned int nchildren;
@@ -1140,13 +1149,15 @@ find_client_win(Display *dpy, Window win) {
     return win;
   }
 
+  if (depth >= MAX_CLIENT_DEPTH) return 0;
+
   if (!XQueryTree(dpy, win, &root,
       &parent, &children, &nchildren)) {
     return 0;
   }
 
   for (i = 0; i < nchildren; i++) {
-    client = find_client_win(dpy, children[i]);
+    client = find_client_win(dpy, children[i], depth + 1);
     if (client) break;
   }
 
@@ -1157,7 +1168,7 @@ find_client_win(Display *dpy, Window win) {
 
 static Window
 cached_client_win(Display *dpy, win *w) {
-  if (!w->client_win) w->client_win = find_client_win(dpy, w->id);
+  if (!w->client_win) w->client_win = find_client_win(dpy, w->id, 0);
   return w->client_win;
 }
 
@@ -1655,43 +1666,40 @@ static wintype
 get_wintype_prop(Display * dpy, Window w) {
   Atom actual;
   int format;
-  unsigned long n, left, off;
-  unsigned char *data;
+  unsigned long n, left, j;
+  unsigned char *data = NULL;
+  wintype type = WINTYPE_UNKNOWN;
 
-  off = 0;
+  // One request for at most MAX_WINTYPE_ATOMS atoms: a client may store any
+  // number of them, and the first known type wins.
+  set_ignore(dpy, NextRequest(dpy));
 
-  do {
-    set_ignore(dpy, NextRequest(dpy));
+  int result = XGetWindowProperty(
+    dpy, w, atom_win_type, 0L, MAX_WINTYPE_ATOMS, False, XA_ATOM,
+    &actual, &format, &n, &left, &data);
 
-    int result = XGetWindowProperty(
-      dpy, w, atom_win_type, off, 1L, False, XA_ATOM,
-      &actual, &format, &n, &left, &data);
+  if (unlikely(result != Success)) return WINTYPE_UNKNOWN;
 
-    if (unlikely(result != Success)) break;
-
-    if (likely(data != None && actual == XA_ATOM && format == 32 && n == 1)) {
+  if (likely(data != None && actual == XA_ATOM && format == 32)) {
+    for (j = 0; j < n && type == WINTYPE_UNKNOWN; ++j) {
+      Atom a = ((Atom *)data)[j];
       int i;
-      Atom a = ((Atom *)data)[0];
       for (i = 1; i < NUM_WINTYPES; ++i) {
         if (a == win_type[i]) {
           /* known type */
-          XFree((void *) data);
-          return i;
+          type = i;
+          break;
         }
       }
-      XFree((void *) data);
     }
-    else if (data != None) {
-      XFree((void *) data);
-    }
-    ++off;
-  } while (left >= 4);
+  }
+  if (data != None) XFree((void *) data);
 
-  return WINTYPE_UNKNOWN;
+  return type;
 }
 
 static wintype
-determine_wintype(Display *dpy, Window w, Window top) {
+determine_wintype(Display *dpy, Window w, Window top, int depth) {
   Window root_return, parent_return;
   Window *children = NULL;
   unsigned int nchildren, i;
@@ -1700,6 +1708,8 @@ determine_wintype(Display *dpy, Window w, Window top) {
   type = get_wintype_prop(dpy, w);
   if (type != WINTYPE_UNKNOWN) return type;
 
+  if (depth >= MAX_CLIENT_DEPTH) goto free_out;
+
   set_ignore(dpy, NextRequest(dpy));
   if (unlikely(!XQueryTree(dpy, w, &root_return, &parent_return,
                   &children, &nchildren))) {
@@ -1707,7 +1717,7 @@ determine_wintype(Display *dpy, Window w, Window top) {
   }
 
   for (i = 0; i < nchildren; i++) {
-    type = determine_wintype(dpy, children[i], top);
+    type = determine_wintype(dpy, children[i], top, depth + 1);
     if (type != WINTYPE_UNKNOWN) goto free_out;
   }
 
@@ -1752,7 +1762,7 @@ map_win(Display *dpy, Window id,
   if (unlikely(!w)) return;
 
   w->a.map_state = IsViewable;
-  w->window_type = determine_wintype(dpy, w->id, w->id);
+  w->window_type = determine_wintype(dpy, w->id, w->id, 0);
   w->gtk_frame_checked = false; /* property events are not selected while unmapped */
 
 #if 0
@@ -2001,9 +2011,14 @@ win_suggest_opacity(win* w, bool* is_userdefined){
 
 static void
 add_win(Display *dpy, Window id, Window prev) {
-  win *new = calloc(1, sizeof(win));
+  win *new;
   win **p;
 
+  // A window reparented to root again is already tracked: drop the old entry
+  // (and its Damage) so the window is re-read on top, not added twice.
+  if (find_win(id)) destroy_win(dpy, id, False);
+
+  new = calloc(1, sizeof(win));
   if (unlikely(!new)) return;
 
   if (prev) {
@@ -2075,7 +2090,7 @@ add_win(Display *dpy, Window id, Window prev) {
   *p = new;
 
   if (new->a.map_state == IsViewable) {
-    new->window_type = determine_wintype(dpy, id, id);
+    new->window_type = determine_wintype(dpy, id, id, 0);
     new->opacity = win_suggest_opacity(new, &new->userdefined_opacity);
     map_win(dpy, id, new->damage_sequence - 1, True);
   }
@@ -2763,6 +2778,24 @@ paint_timeout(void) {
   return timeout;
 }
 
+/* Events whose synthetic (XSendEvent) copies must not change our state. */
+static Bool
+is_forgeable_event(int type) {
+  switch (type) {
+    case CreateNotify:
+    case ConfigureNotify:
+    case DestroyNotify:
+    case MapNotify:
+    case UnmapNotify:
+    case ReparentNotify:
+    case CirculateNotify:
+    case Expose:
+      return True;
+    default:
+      return False;
+  }
+}
+
 
 int
 main(int argc, char **argv) {
@@ -3119,6 +3152,11 @@ main(int argc, char **argv) {
           ev_name(&ev), ev_serial(&ev), ev_window(&ev));
 #endif
 
+      // Window tracking and root size follow the server alone: any client
+      // can XSendEvent() forged structure or Expose events to the root.
+      if (unlikely(ev.xany.send_event) && is_forgeable_event(ev.type))
+        goto next_event;
+
       switch (ev.type) {
         case FocusIn: {
           if (!inactive_opacity) break;
@@ -3221,7 +3259,7 @@ main(int argc, char **argv) {
             expose_rects[n_expose].width = ev.xexpose.width;
             expose_rects[n_expose].height = ev.xexpose.height;
             n_expose++;
-            if (ev.xexpose.count == 0) {
+            if (ev.xexpose.count == 0 || n_expose >= MAX_EXPOSE_RECTS) {
               expose_root(dpy, root, expose_rects, n_expose);
               n_expose = 0;
             }
@@ -3271,7 +3309,7 @@ main(int argc, char **argv) {
           } else if (ev.xproperty.atom == atom_win_type) {
             win *w = find_win_any_parent(ev.xproperty.window);
             if (w) {
-              w->window_type = determine_wintype(dpy, w->id, w->id);
+              w->window_type = determine_wintype(dpy, w->id, w->id, 0);
               invalidate_shadow(dpy, w);
             }
           }
@@ -3291,6 +3329,7 @@ main(int argc, char **argv) {
           break;
       }
 
+next_event:
       if (++events_processed >= EVENT_BATCH_MAX) {
         check_paint(dpy);
         break;
