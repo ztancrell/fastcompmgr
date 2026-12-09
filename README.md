@@ -132,6 +132,13 @@ All options:
     Override display refresh rate in Hz (0 = autodetect via XRandR, default).
    --print-stats
     Print one-line rendering statistics once per second to stderr.
+   --unredir-fullscreen
+    Stop compositing (unredirect the screen) while the topmost window is opaque
+    and covers the whole screen, or covers it and sets
+    _NET_WM_BYPASS_COMPOSITOR=1; a window with _NET_WM_BYPASS_COMPOSITOR=2
+    never does. Full-screen games then skip the compositor's copies and can
+    page-flip. Compositing resumes once the condition has been false for 1 s.
+    Off by default.
 
 ~~~
 

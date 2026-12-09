@@ -4,7 +4,7 @@
 fastcompmgr \- a _fast_ compositor for X11
 .SH SYNOPSIS
 .nf
-.B fastcompmgr [\-d display] [\-r radius] [\-o opacity] [\-l left-offset] [\-t top-offset] [\-m opacity] [\-i opacity] [\-e opacity] [\-I step] [\-O step] [\-D milliseconds] [\-cCfFS] [\-\-shadow-red value] [\-\-shadow-green value] [\-\-shadow-blue value] [\-\-refresh-rate Hz] [\-\-print-stats]
+.B fastcompmgr [\-d display] [\-r radius] [\-o opacity] [\-l left-offset] [\-t top-offset] [\-m opacity] [\-i opacity] [\-e opacity] [\-I step] [\-O step] [\-D milliseconds] [\-cCfFS] [\-\-shadow-red value] [\-\-shadow-green value] [\-\-shadow-blue value] [\-\-refresh-rate Hz] [\-\-print-stats] [\-\-unredir-fullscreen]
 .fi
 .SH DESCRIPTION
 .B fastcompmgr
@@ -85,6 +85,13 @@ Overrides the display refresh rate. Zero selects XRandR autodetection.
 .TP
 .B \-\-print-stats
 Prints one line of rendering statistics per second to standard error.
+.TP
+.B \-\-unredir-fullscreen
+Stops compositing (unredirects the screen) while the topmost window is opaque
+and covers the whole screen, or covers it and sets
+_NET_WM_BYPASS_COMPOSITOR to 1. A window with _NET_WM_BYPASS_COMPOSITOR set
+to 2 never does. Compositing resumes once the condition has been false for one
+second. Off by default.
 .SH BUGS
 Bugs may be reported to https://github.com/ztancrell/fastcompmgr
 .SH AUTHORS

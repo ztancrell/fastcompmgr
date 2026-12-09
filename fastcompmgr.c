@@ -40,6 +40,7 @@
 #include "cm-window.h"
 #include "comp_rect.h"
 #include "ringbuffer.h"
+#include "unredir.h"
 
 
 typedef struct _ignore {
@@ -87,6 +88,9 @@ Bool synchronize;
 Bool has_shape;
 Bool print_stats;
 int composite_opcode;
+static Bool unredir_fullscreen;
+static unredir_state g_unredir;
+static Bool g_unredir_check_needed; /* an event may have changed the decision */
 static Bool g_paint_ignore_region_is_dirty = True;
 static uint64_t stats_events, stats_damage_events, stats_paints;
 static uint64_t stats_shadow_windows, stats_submit_ms;
@@ -1736,6 +1740,8 @@ static unsigned int
 get_opacity_prop(Display *dpy, win *w, unsigned int def);
 static uint
 win_suggest_opacity(win *w, bool *is_userdefined);
+static int
+get_bypass_compositor_prop(Display *dpy, win *w);
 
 static void
 handle_ConfigureNotify(Display *dpy, XConfigureEvent *ce);
@@ -1776,6 +1782,9 @@ map_win(Display *dpy, Window id,
   if (has_shape) XShapeSelectInput(dpy, id, ShapeNotifyMask);
 
   w->opacity = win_suggest_opacity(w, &w->userdefined_opacity);
+  if (unredir_fullscreen) {
+    w->bypass_compositor = get_bypass_compositor_prop(dpy, w);
+  }
 
   determine_mode(dpy, w);
 
@@ -1922,6 +1931,41 @@ get_opacity_prop(Display *dpy, win *w, unsigned int def) {
   if (client && client != w->id
       && get_opacity_prop_for_window(dpy, client, &opacity)) return opacity;
   return def;
+}
+
+static bool
+get_bypass_compositor_for_window(Display *dpy, Window window, int *bypass) {
+  Atom actual;
+  int format;
+  unsigned long n, left;
+
+  unsigned char *data = NULL;
+  int result = XGetWindowProperty(
+    dpy, window, atom_net_wm_bypass_compositor, 0L, 1L, False,
+    XA_CARDINAL, &actual, &format, &n, &left, &data);
+
+  if (result == Success && data != NULL && actual == XA_CARDINAL
+      && format == 32 && n == 1) {
+    *bypass = (int)((unsigned long *)data)[0];
+    XFree((void *)data);
+    return true;
+  }
+  if (data) XFree((void *)data);
+  return false;
+}
+
+/* _NET_WM_BYPASS_COMPOSITOR of the client window (openbox sets nothing on
+ * the frame), falling back to the toplevel itself. */
+static int
+get_bypass_compositor_prop(Display *dpy, win *w) {
+  int bypass;
+  Window client = cached_client_win(dpy, w);
+
+  if (client && get_bypass_compositor_for_window(dpy, client, &bypass))
+    return bypass;
+  if (client != w->id && get_bypass_compositor_for_window(dpy, w->id, &bypass))
+    return bypass;
+  return BYPASS_COMPOSITOR_NONE;
 }
 
 /*
@@ -2638,6 +2682,10 @@ usage(char *program, int exitcode) {
     Override display refresh rate in Hz (0 = autodetect via XRandR, default).
     --print-stats
     Print one-line rendering statistics once per second to stderr.
+    --unredir-fullscreen
+    Stop compositing while an opaque window covers the whole screen, or the
+    full-screen window sets _NET_WM_BYPASS_COMPOSITOR=1 (=2 keeps compositing).
+    Compositing resumes 1 s after the condition ends.
     )SOMERANDOMTEXT"
   );
   fprintf(stderr, "\n");
@@ -2748,9 +2796,89 @@ report_stats(void) {
   stats_started_ms = now;
 }
 
+/* --unredir-fullscreen: does the topmost painted window cover the screen
+ * opaquely, or ask to bypass the compositor? */
+static bool
+should_unredirect(void) {
+  win *w;
+
+  for (w = list; w; w = w->next) {
+    if (w->a.map_state != IsViewable || w->destroyed
+        || w->a.class == InputOnly || !w->damaged
+        || w->hidden_type == HIDDEN_YES) continue;
+    return unredir_top_qualifies(w->bypass_compositor,
+      w->mode == WINDOW_SOLID && w->opacity == OPAQUE && !HAS_FRAME_OPACITY(w),
+      w->a.x, w->a.y,
+      w->a.width + w->a.border_width * 2,
+      w->a.height + w->a.border_width * 2,
+      root_width, root_height);
+  }
+  return false;
+}
+
+static void
+unredirect_screen(Display *dpy) {
+  win *w;
+
+  XCompositeUnredirectSubwindows(dpy, root, CompositeRedirectManual);
+  /* The windows draw straight to the screen now; their pixmaps are stale. */
+  for (w = list; w; w = w->next) {
+#if HAS_NAME_WINDOW_PIXMAP
+    if (w->pixmap) {
+      set_ignore(dpy, NextRequest(dpy));
+      XFreePixmap(dpy, w->pixmap);
+      w->pixmap = None;
+    }
+#endif
+    if (w->picture) {
+      set_ignore(dpy, NextRequest(dpy));
+      XRenderFreePicture(dpy, w->picture);
+      w->picture = None;
+    }
+  }
+  all_damage_is_dirty = False;
+  if (print_stats) fprintf(stderr, "fastcompmgr: unredirected screen\n");
+}
+
+static void
+redirect_screen(Display *dpy) {
+  XRectangle full = { 0, 0, (unsigned short)root_width,
+    (unsigned short)root_height };
+
+  XCompositeRedirectSubwindows(dpy, root, CompositeRedirectManual);
+  XFixesSetRegion(dpy, all_damage, &full, 1);
+  all_damage_is_dirty = True;
+  clip_changed = True;
+  set_paint_ignore_region_dirty();
+  if (print_stats) fprintf(stderr, "fastcompmgr: redirected screen\n");
+}
+
+static void
+check_unredir(Display *dpy) {
+  if (!unredir_fullscreen) return;
+  g_unredir_check_needed = False;
+  /* The decision needs current geometry, also while nothing is painted. */
+  if (g_configure_needed) {
+    g_configure_needed = False;
+    run_configures(dpy);
+  }
+  switch (unredir_step(&g_unredir, should_unredirect(),
+                       get_time_in_milliseconds(), UNREDIR_DELAY_MS)) {
+    case UNREDIR_UNREDIRECT: unredirect_screen(dpy); break;
+    case UNREDIR_REDIRECT: redirect_screen(dpy); break;
+    case UNREDIR_KEEP: break;
+  }
+}
+
 static void
 check_paint(Display *dpy){
   if (fade_timeout() == 0) run_fades(dpy);
+  check_unredir(dpy);
+  if (g_unredir.unredirected) {
+    /* Nothing to paint; redirect_screen repaints everything. */
+    all_damage_is_dirty = False;
+    return;
+  }
 
   if (g_configure_needed || all_damage_is_dirty) {
     int64_t now = get_time_in_milliseconds();
@@ -2774,6 +2902,12 @@ paint_timeout(void) {
     int paint_wait = remaining <= 0 ? 0
       : remaining > INT_MAX ? INT_MAX : (int)remaining;
     if (timeout < 0 || paint_wait < timeout) timeout = paint_wait;
+  }
+  if (unredir_fullscreen) {
+    int redirect_wait = g_unredir_check_needed ? 0
+      : unredir_timeout(&g_unredir, get_time_in_milliseconds());
+    if (redirect_wait >= 0 && (timeout < 0 || redirect_wait < timeout))
+      timeout = redirect_wait;
   }
   return timeout;
 }
@@ -2806,6 +2940,7 @@ main(int argc, char **argv) {
     { "help", no_argument, NULL, 0 },
     { "refresh-rate", required_argument, NULL, 0 },
     { "print-stats", no_argument, NULL, 0 },
+    { "unredir-fullscreen", no_argument, NULL, 0 },
     { 0, 0, 0, 0 },
   };
 
@@ -2854,6 +2989,7 @@ main(int argc, char **argv) {
             break;
           }
           case 5: print_stats = True; break;
+          case 6: unredir_fullscreen = True; break;
           default:
             fprintf(stderr, "Bug, unhandeled longopt_idx %d\n", longopt_idx);
             exit(2);
@@ -3019,6 +3155,8 @@ main(int argc, char **argv) {
     "_NET_WM_STATE_FOCUSED", False);
   atom_net_active_window = XInternAtom (dpy,
     "_NET_ACTIVE_WINDOW", False);
+  atom_net_wm_bypass_compositor = XInternAtom (dpy,
+    "_NET_WM_BYPASS_COMPOSITOR", False);
   win_type[WINTYPE_DESKTOP] = XInternAtom(dpy,
     "_NET_WM_WINDOW_TYPE_DESKTOP", False);
   win_type[WINTYPE_DOCK] = XInternAtom(dpy,
@@ -3145,6 +3283,7 @@ main(int argc, char **argv) {
 
       XNextEvent(dpy, &ev);
       if (print_stats) stats_events++;
+      if (unredir_fullscreen) g_unredir_check_needed = True;
 
       if (likely((ev.type & 0x7f) != KeymapNotify)) {
         discard_ignore(dpy, ev.xany.serial);
@@ -3309,6 +3448,10 @@ main(int argc, char **argv) {
               w->gtk_frame_checked = false;
               invalidate_shadow(dpy, w);
             }
+          } else if (ev.xproperty.atom == atom_net_wm_bypass_compositor) {
+            win *w = unredir_fullscreen
+              ? find_win_any_parent(ev.xproperty.window) : NULL;
+            if (w) w->bypass_compositor = get_bypass_compositor_prop(dpy, w);
           } else if (ev.xproperty.atom == atom_win_type) {
             win *w = find_win_any_parent(ev.xproperty.window);
             if (w) {

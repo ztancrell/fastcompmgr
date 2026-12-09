@@ -12,6 +12,7 @@ extern Atom atom_net_wm_state;
 extern Atom atom_net_wm_state_hidden;
 extern Atom atom_net_wm_state_focused;
 extern Atom atom_net_active_window;
+extern Atom atom_net_wm_bypass_compositor;
 
 
 extern Display* g_dpy;

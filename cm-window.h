@@ -82,6 +82,7 @@ typedef struct _win {
   int shadow_opacity_int;  /* g_shadow_tiles[] level (0..25), valid when shadow_9patch */
   unsigned int opacity;
   bool userdefined_opacity; // Do not set inactive opacity, if the client requests a custom
+  int bypass_compositor; /* _NET_WM_BYPASS_COMPOSITOR, read only with --unredir-fullscreen */
   hiddentype hidden_type;
   wintype window_type;
   shadowtype shadow_type;
