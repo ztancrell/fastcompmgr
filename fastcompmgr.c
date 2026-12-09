@@ -1616,6 +1616,11 @@ static void
 repair_win(Display *dpy, win *w) {
   XserverRegion parts;
 
+  /* The server draws an unredirected window: leave its damage unsubtracted
+   * so XDamageReportNonEmpty sends no more events for it until
+   * unredir_rearm_damage subtracts it on redirect. */
+  if (unlikely(w->unredir.unredirected || w->unredir_companion)) return;
+
   if (!w->damaged) {
     /* The first DamageNotify after a map/unmap represents a new window
      * image. Repaint its complete extents, as the original implementation
@@ -2909,11 +2914,21 @@ unredirect_win(Display *dpy, win *w) {
       w->unredir_companion ? " (above game)" : "");
 }
 
+/* repair_win left the damage of an unredirected window unsubtracted, which
+ * stops its events; subtract it so the next drawing reports again. */
+static void
+unredir_rearm_damage(Display *dpy, win *w) {
+  if (!w->damage) return;
+  set_ignore(dpy, NextRequest(dpy));
+  XDamageSubtract(dpy, w->damage, None, None);
+}
+
 /* Composite the window again; paint_all re-creates its pixmap and picture. */
 static void
 redirect_win(Display *dpy, win *w) {
   g_unredir_count--;
   XCompositeRedirectWindow(dpy, w->id, CompositeRedirectManual);
+  unredir_rearm_damage(dpy, w);
   add_damage(dpy, win_extents(dpy, w));
   clip_changed = True;
   set_paint_ignore_region_dirty();
@@ -2934,6 +2949,7 @@ unredir_drop_win(Display *dpy, win *w, Bool exists) {
     /* it may be gone already by the time we see the UnmapNotify */
     set_ignore(dpy, NextRequest(dpy));
     XCompositeRedirectWindow(dpy, w->id, CompositeRedirectManual);
+    unredir_rearm_damage(dpy, w);
   }
   clip_changed = True;
   set_paint_ignore_region_dirty();
