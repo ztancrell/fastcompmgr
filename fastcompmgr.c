@@ -3130,14 +3130,17 @@ main(int argc, char **argv) {
 
     /*    dump_wins(); */
     for (;;) {
-      if (!QLength(dpy)) {
-        XFlush(dpy);
+      // XPending() flushes, then reads what the socket holds without
+      // blocking. Readable data is not always an event (an error, or a
+      // reply), and XNextEvent() would then block past the paint deadline,
+      // so after poll() look again instead of assuming an event is there.
+      if (!XPending(dpy)) {
         int poll_result = poll(&ufd, 1, paint_timeout());
         if (unlikely(poll_result == 0)) {
           check_paint(dpy);
           break;
         }
-        if (unlikely(poll_result < 0 && errno == EINTR)) continue;
+        if (likely(poll_result > 0 || errno == EINTR)) continue;
       }
 
       XNextEvent(dpy, &ev);
