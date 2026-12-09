@@ -133,19 +133,22 @@ All options:
    --print-stats
     Print one-line rendering statistics once per second to stderr.
    --unredir-fullscreen
-    Stop compositing (unredirect the screen) while the topmost window is opaque
-    and covers the whole screen, or covers it and sets
+    Unredirect a window while it is the topmost window on a monitor and is
+    opaque and covers that monitor, or covers it and sets
     _NET_WM_BYPASS_COMPOSITOR=1; a window with _NET_WM_BYPASS_COMPOSITOR=2
-    never does. Full-screen games then skip the compositor's copies and can
-    page-flip. Compositing resumes once the condition has been false for 1 s.
-    Off by default.
+    never is. Only that window leaves compositing; everything else, including
+    the other monitors and windows above it, stays composited. Full-screen
+    games then skip the compositor's copies and can page-flip. Monitors come
+    from XRandR (the whole root without it). The window is composited again
+    once the condition has been false for 1 s. Off by default.
    --unredir-allow-zone WxH+X+Y
     With --unredir-fullscreen, a solid (opaque, non-ARGB) window that lies
-    entirely inside this X geometry does not count as the topmost window, so it
-    does not end unredirection. A negative offset anchors the zone to the right
-    or bottom edge: 620x360-0+40 is a top-right box for dunst notifications.
-    Can be given up to 8 times. Ignored, with a warning, without
-    --unredir-fullscreen.
+    entirely inside this X geometry does not count as the topmost window on
+    its monitor, so it does not end unredirection. The zone applies to each
+    monitor; a negative offset anchors it to the monitor's right or bottom
+    edge: 620x360-0+40 is a top-right box on every monitor, for dunst
+    notifications. Can be given up to 8 times. Ignored, with a warning,
+    without --unredir-fullscreen.
 
 ~~~
 

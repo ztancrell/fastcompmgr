@@ -7,6 +7,8 @@
 #include <X11/extensions/Xdamage.h>
 #include <X11/extensions/Xrender.h>
 
+#include "unredir.h"
+
 #if COMPOSITE_MAJOR > 0 || COMPOSITE_MINOR >= 2
 #define HAS_NAME_WINDOW_PIXMAP 1
 #endif
@@ -83,6 +85,7 @@ typedef struct _win {
   unsigned int opacity;
   bool userdefined_opacity; // Do not set inactive opacity, if the client requests a custom
   int bypass_compositor; /* _NET_WM_BYPASS_COMPOSITOR, read only with --unredir-fullscreen */
+  unredir_state unredir; /* --unredir-fullscreen: this window alone is unredirected */
   hiddentype hidden_type;
   wintype window_type;
   shadowtype shadow_type;

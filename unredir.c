@@ -5,25 +5,28 @@
 bool
 unredir_top_qualifies(int bypass, bool opaque,
                       int x, int y, int width, int height,
-                      int root_width, int root_height) {
+                      const unredir_zone *monitor) {
   bool covers;
 
   if (bypass == BYPASS_COMPOSITOR_NO) return false;
-  covers = x <= 0 && y <= 0
-    && (int64_t)x + width >= root_width
-    && (int64_t)y + height >= root_height;
+  covers = x <= monitor->x && y <= monitor->y
+    && (int64_t)x + width >= (int64_t)monitor->x + monitor->width
+    && (int64_t)y + height >= (int64_t)monitor->y + monitor->height;
   if (!covers) return false;
   return bypass == BYPASS_COMPOSITOR_YES || opaque;
 }
 
 unredir_zone
 unredir_zone_resolve(const unredir_zone_spec *spec,
-                     int root_width, int root_height) {
-  unredir_zone z = { spec->x, spec->y, spec->width, spec->height };
+                     const unredir_zone *monitor) {
+  unredir_zone z = { monitor->x + spec->x, monitor->y + spec->y,
+                     spec->width, spec->height };
 
   /* XParseGeometry gives "-0" as 0 and "-40" as -40 with the flag set. */
-  if (spec->x_negative) z.x = root_width + spec->x - spec->width;
-  if (spec->y_negative) z.y = root_height + spec->y - spec->height;
+  if (spec->x_negative)
+    z.x = monitor->x + monitor->width + spec->x - spec->width;
+  if (spec->y_negative)
+    z.y = monitor->y + monitor->height + spec->y - spec->height;
   return z;
 }
 
@@ -40,6 +43,32 @@ unredir_zone_skips(bool solid, const unredir_zone *zones, int nzones,
         && (int64_t)y + height <= (int64_t)z->y + z->height) return true;
   }
   return false;
+}
+
+bool
+unredir_walk_window(unredir_walk *walk, const unredir_win *w,
+                    const unredir_zone *monitors, int nmonitors,
+                    const unredir_zone *zones, int nzones) {
+  bool want = false;
+  int m;
+
+  if (unredir_zone_skips(w->solid, zones, nzones,
+                         w->x, w->y, w->width, w->height)) return false;
+  if (nmonitors > UNREDIR_MAX_MONITORS) nmonitors = UNREDIR_MAX_MONITORS;
+  for (m = 0; m < nmonitors; m++) {
+    const unredir_zone *mon = &monitors[m];
+    if (walk->claimed[m]) continue;
+    /* only monitors this window intersects */
+    if ((int64_t)w->x + w->width <= mon->x
+        || (int64_t)w->y + w->height <= mon->y
+        || w->x >= (int64_t)mon->x + mon->width
+        || w->y >= (int64_t)mon->y + mon->height) continue;
+    walk->claimed[m] = true;
+    if (unredir_top_qualifies(w->bypass, w->solid,
+                              w->x, w->y, w->width, w->height, mon))
+      want = true;
+  }
+  return want;
 }
 
 unredir_action

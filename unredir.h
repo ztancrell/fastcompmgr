@@ -3,8 +3,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-/* How long the "should unredirect" condition must stay false before the
- * screen is redirected again, so a brief notification or Alt-Tab does not
+/* How long the "should unredirect" condition must stay false before a
+ * window is redirected again, so a brief notification or Alt-Tab does not
  * flicker. */
 #define UNREDIR_DELAY_MS 1000
 
@@ -27,32 +27,53 @@ typedef struct {
 
 /* At most this many --unredir-allow-zone options. */
 #define UNREDIR_MAX_ZONES 8
+/* Monitors beyond this many are ignored. */
+#define UNREDIR_MAX_MONITORS 16
 
 /* A zone as XParseGeometry returned it: a negative offset anchors the zone
- * to the right or bottom edge of the root. */
+ * to the right or bottom edge of each monitor. */
 typedef struct {
   int x, y, width, height;
   bool x_negative, y_negative;
 } unredir_zone_spec;
 
-/* A zone in root coordinates. */
+/* A rectangle in root coordinates: a monitor or a resolved zone. */
 typedef struct {
   int x, y, width, height;
 } unredir_zone;
 
+/* A painted window as the unredirect decision sees it; x, y, width, height
+ * are its outer geometry (border included). */
+typedef struct {
+  int x, y, width, height;
+  bool solid; /* opaque, not ARGB, no frame opacity */
+  int bypass; /* _NET_WM_BYPASS_COMPOSITOR */
+} unredir_win;
+
+/* Which monitors already have their top window. */
+typedef struct {
+  bool claimed[UNREDIR_MAX_MONITORS];
+} unredir_walk;
+
 unredir_zone unredir_zone_resolve(const unredir_zone_spec *spec,
-                                  int root_width, int root_height);
+                                  const unredir_zone *monitor);
 
 /* Should the unredirect check look past this window? True when it is solid
  * and lies entirely inside one of the zones. */
 bool unredir_zone_skips(bool solid, const unredir_zone *zones, int nzones,
                         int x, int y, int width, int height);
 
-/* Does the topmost viewable window ask for the screen to be unredirected?
- * x, y, width, height are its outer geometry (border included). */
+/* Does a monitor's top window ask to be unredirected? */
 bool unredir_top_qualifies(int bypass, bool opaque,
                            int x, int y, int width, int height,
-                           int root_width, int root_height);
+                           const unredir_zone *monitor);
+
+/* Feed the painted windows top to bottom, starting from a zeroed walk.
+ * Returns true when this window is the top window of a monitor it covers
+ * and qualifies there. */
+bool unredir_walk_window(unredir_walk *walk, const unredir_win *w,
+                         const unredir_zone *monitors, int nmonitors,
+                         const unredir_zone *zones, int nzones);
 
 /* Feed the current decision; returns what the caller must do now. */
 unredir_action unredir_step(unredir_state *s, bool want, int64_t now_ms,

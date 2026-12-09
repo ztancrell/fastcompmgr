@@ -87,20 +87,23 @@ Overrides the display refresh rate. Zero selects XRandR autodetection.
 Prints one line of rendering statistics per second to standard error.
 .TP
 .B \-\-unredir-fullscreen
-Stops compositing (unredirects the screen) while the topmost window is opaque
-and covers the whole screen, or covers it and sets
-_NET_WM_BYPASS_COMPOSITOR to 1. A window with _NET_WM_BYPASS_COMPOSITOR set
-to 2 never does. Compositing resumes once the condition has been false for one
+Unredirects a window while it is the topmost window on a monitor and is opaque
+and covers that monitor, or covers it and sets _NET_WM_BYPASS_COMPOSITOR to 1.
+A window with _NET_WM_BYPASS_COMPOSITOR set to 2 never is. Only that window
+leaves compositing; everything else, including the other monitors and windows
+above it, stays composited. Monitors come from XRandR (the whole root without
+it). The window is composited again once the condition has been false for one
 second. Off by default.
 .TP
 .BI \-\-unredir-allow-zone\ geometry
 With
 .BR \-\-unredir-fullscreen ,
 a solid (opaque, non-ARGB) window that lies entirely inside this X geometry
-(WxH+X+Y) does not count as the topmost window, so it does not end
-unredirection. A negative offset anchors the zone to the right or bottom edge:
-620x360\-0+40 is a top-right box for dunst notifications. Can be given up to
-8 times. Ignored, with a warning, without
+(WxH+X+Y) does not count as the topmost window on its monitor, so it does not
+end unredirection. The zone applies to each monitor; a negative offset anchors
+it to the monitor's right or bottom edge: 620x360\-0+40 is a top-right box on
+every monitor, for dunst notifications. Can be given up to 8 times. Ignored,
+with a warning, without
 .BR \-\-unredir-fullscreen .
 .SH BUGS
 Bugs may be reported to https://github.com/ztancrell/fastcompmgr

@@ -17,18 +17,68 @@ static int failures;
 static void
 test_decision(void)
 {
-    /* opaque and covering the screen */
-    CHECK(unredir_top_qualifies(0, true, 0, 0, 1920, 1080, 1920, 1080));
-    /* larger than the screen still covers it */
-    CHECK(unredir_top_qualifies(0, true, -5, -5, 1930, 1090, 1920, 1080));
+    const unredir_zone mon = { 0, 0, 1920, 1080 };
+
+    /* opaque and covering the monitor */
+    CHECK(unredir_top_qualifies(0, true, 0, 0, 1920, 1080, &mon));
+    /* larger than the monitor still covers it */
+    CHECK(unredir_top_qualifies(0, true, -5, -5, 1930, 1090, &mon));
     /* translucent or ARGB window does not, unless it asks to bypass */
-    CHECK(!unredir_top_qualifies(0, false, 0, 0, 1920, 1080, 1920, 1080));
-    CHECK(unredir_top_qualifies(1, false, 0, 0, 1920, 1080, 1920, 1080));
-    /* smaller than the screen never qualifies, even with bypass=1 */
-    CHECK(!unredir_top_qualifies(0, true, 0, 0, 1920, 1079, 1920, 1080));
-    CHECK(!unredir_top_qualifies(1, true, 1, 0, 1920, 1080, 1920, 1080));
+    CHECK(!unredir_top_qualifies(0, false, 0, 0, 1920, 1080, &mon));
+    CHECK(unredir_top_qualifies(1, false, 0, 0, 1920, 1080, &mon));
+    /* smaller than the monitor never qualifies, even with bypass=1 */
+    CHECK(!unredir_top_qualifies(0, true, 0, 0, 1920, 1079, &mon));
+    CHECK(!unredir_top_qualifies(1, true, 1, 0, 1920, 1080, &mon));
     /* bypass=2 vetoes */
-    CHECK(!unredir_top_qualifies(2, true, 0, 0, 1920, 1080, 1920, 1080));
+    CHECK(!unredir_top_qualifies(2, true, 0, 0, 1920, 1080, &mon));
+}
+
+/* Two monitors side by side: DP-2 1920x1080+0+0, HDMI-1 1920x1080+1920+0. */
+static const unredir_zone two_mons[2] = {
+    { 0, 0, 1920, 1080 }, { 1920, 0, 1920, 1080 } };
+
+static void
+test_per_monitor(void)
+{
+    const unredir_win game = { 1920, 0, 1920, 1080, true, 0 };
+    const unredir_win half = { 1920, 0, 960, 1080, true, 0 };
+    const unredir_win span = { 960, 0, 1920, 1080, true, 0 };
+    const unredir_win both = { 0, 0, 3840, 1080, true, 0 };
+    const unredir_win editor = { 100, 100, 800, 600, true, 0 };
+    const unredir_win popup = { 3400, 40, 300, 200, true, 0 };
+    const unredir_win argb_popup = { 3400, 40, 300, 200, false, 0 };
+    unredir_zone zones[2];
+    unredir_walk walk;
+    const unredir_zone_spec spec = { 0, 40, 620, 360, true, false };
+
+    zones[0] = unredir_zone_resolve(&spec, &two_mons[0]);
+    zones[1] = unredir_zone_resolve(&spec, &two_mons[1]);
+
+    /* covers monitor 2 of a 3840x1080 root; the editor on monitor 1 does not
+     * change that */
+    walk = (unredir_walk){0};
+    CHECK(!unredir_walk_window(&walk, &editor, two_mons, 2, zones, 0));
+    CHECK(unredir_walk_window(&walk, &game, two_mons, 2, zones, 0));
+    /* half-covering monitor 2 */
+    walk = (unredir_walk){0};
+    CHECK(!unredir_walk_window(&walk, &half, two_mons, 2, zones, 0));
+    /* spanning both monitors, covering neither */
+    walk = (unredir_walk){0};
+    CHECK(!unredir_walk_window(&walk, &span, two_mons, 2, zones, 0));
+    /* covering the whole root covers each monitor */
+    walk = (unredir_walk){0};
+    CHECK(unredir_walk_window(&walk, &both, two_mons, 2, zones, 0));
+    /* a popup above the game on monitor 2 makes it top there ... */
+    walk = (unredir_walk){0};
+    CHECK(!unredir_walk_window(&walk, &popup, two_mons, 2, zones, 0));
+    CHECK(!unredir_walk_window(&walk, &game, two_mons, 2, zones, 0));
+    /* ... unless it is solid and inside monitor 2's zone */
+    walk = (unredir_walk){0};
+    CHECK(!unredir_walk_window(&walk, &popup, two_mons, 2, zones, 2));
+    CHECK(unredir_walk_window(&walk, &game, two_mons, 2, zones, 2));
+    walk = (unredir_walk){0};
+    CHECK(!unredir_walk_window(&walk, &argb_popup, two_mons, 2, zones, 2));
+    CHECK(!unredir_walk_window(&walk, &game, two_mons, 2, zones, 2));
 }
 
 static void
@@ -63,11 +113,14 @@ test_allow_zone(void)
     /* 620x360-0+40: a top-right box, as XParseGeometry returns it */
     const unredir_zone_spec spec = { 0, 40, 620, 360, true, false };
     const unredir_zone_spec bottom = { -10, -20, 100, 50, true, true };
-    unredir_zone z = unredir_zone_resolve(&spec, 1920, 1080);
-    unredir_zone b = unredir_zone_resolve(&bottom, 1920, 1080);
+    unredir_zone z = unredir_zone_resolve(&spec, &two_mons[0]);
+    unredir_zone b = unredir_zone_resolve(&bottom, &two_mons[0]);
+    unredir_zone z2 = unredir_zone_resolve(&spec, &two_mons[1]);
 
     CHECK(z.x == 1300 && z.y == 40 && z.width == 620 && z.height == 360);
     CHECK(b.x == 1810 && b.y == 1010);
+    /* per monitor: top-right of monitor 2 */
+    CHECK(z2.x == 3220 && z2.y == 40 && z2.width == 620 && z2.height == 360);
     /* solid and fully inside */
     CHECK(unredir_zone_skips(true, &z, 1, 1300, 40, 620, 360));
     CHECK(unredir_zone_skips(true, &z, 1, 1500, 100, 300, 200));
@@ -88,6 +141,7 @@ main(void)
     test_decision();
     test_hysteresis();
     test_allow_zone();
+    test_per_monitor();
     if (failures) {
         fprintf(stderr, "%d unredir check(s) failed\n", failures);
         return 1;
