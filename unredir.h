@@ -85,7 +85,16 @@ int unredir_covered_monitor(const unredir_win *w,
 bool unredir_companion_qualifies(const unredir_win *p, const unredir_win *g,
                                  const unredir_zone *zones, int nzones);
 
-/* Feed the current decision; returns what the caller must do now. */
+/* Does window p, stacked above the unredirected window g, keep g from being
+ * shown correctly? True when p lies on g's monitor, overlaps g and cannot be
+ * unredirected with it (not solid, or outside every zone of that monitor);
+ * g must then be composited again at once. */
+bool unredir_blocks(const unredir_win *p, const unredir_win *g,
+                    const unredir_zone *monitor,
+                    const unredir_zone *zones, int nzones);
+
+/* Feed the current decision; returns what the caller must do now. A delay
+ * of 0 redirects at once, also when a longer delay is already pending. */
 unredir_action unredir_step(unredir_state *s, bool want, int64_t now_ms,
                             int delay_ms);
 

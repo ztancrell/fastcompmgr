@@ -159,6 +159,40 @@ test_companion(void)
     CHECK(unredir_covered_monitor(&other_mon, two_mons, 2) == -1);
 }
 
+static void
+test_immediate_redirect(void)
+{
+    const unredir_zone_spec spec = { 0, 40, 620, 360, true, false };
+    const unredir_win game = { 1920, 0, 1920, 1080, true, 0 };
+    const unredir_win shrunk = { 1920, 0, 1800, 1000, true, 0 };
+    const unredir_win popup = { 3400, 100, 300, 200, true, 0 };
+    const unredir_win argb_popup = { 3400, 100, 300, 200, false, 0 };
+    const unredir_win outside = { 2400, 100, 300, 200, true, 0 };
+    const unredir_win other_mon = { 100, 100, 300, 200, false, 0 };
+    unredir_zone zone = unredir_zone_resolve(&spec, &two_mons[1]);
+    unredir_state s = { true, false, 0 };
+
+    /* a window above that cannot be shown with the game: redirect at once */
+    CHECK(unredir_blocks(&argb_popup, &game, &two_mons[1], &zone, 1));
+    CHECK(unredir_blocks(&outside, &game, &two_mons[1], &zone, 1));
+    CHECK(unredir_step(&s, false, 5000, 0) == UNREDIR_REDIRECT);
+    /* ... also when a 1 s redirect is already pending */
+    s = (unredir_state){ true, false, 0 };
+    CHECK(unredir_step(&s, false, 5000, 1000) == UNREDIR_KEEP);
+    CHECK(unredir_step(&s, false, 5100, 0) == UNREDIR_REDIRECT);
+    /* a solid popup in the zone is a companion, not a blocker */
+    CHECK(!unredir_blocks(&popup, &game, &two_mons[1], &zone, 1));
+    CHECK(unredir_companion_qualifies(&popup, &game, &zone, 1));
+    /* a window on the other monitor does not block */
+    CHECK(!unredir_blocks(&other_mon, &game, &two_mons[1], &zone, 1));
+    /* geometry change: no longer covers its monitor, so the 1 s delay holds */
+    CHECK(unredir_covered_monitor(&shrunk, two_mons, 2) == -1);
+    s = (unredir_state){ true, false, 0 };
+    CHECK(unredir_step(&s, false, 5000, 1000) == UNREDIR_KEEP);
+    CHECK(unredir_step(&s, false, 5999, 1000) == UNREDIR_KEEP);
+    CHECK(unredir_step(&s, false, 6000, 1000) == UNREDIR_REDIRECT);
+}
+
 int
 main(void)
 {
@@ -167,6 +201,7 @@ main(void)
     test_allow_zone();
     test_per_monitor();
     test_companion();
+    test_immediate_redirect();
     if (failures) {
         fprintf(stderr, "%d unredir check(s) failed\n", failures);
         return 1;

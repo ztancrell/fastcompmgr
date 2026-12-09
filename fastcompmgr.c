@@ -2717,8 +2717,9 @@ usage(char *program, int exitcode) {
     --unredir-fullscreen
     Unredirect only the topmost window of a monitor while it is opaque and
     covers its monitor, or covers it and sets _NET_WM_BYPASS_COMPOSITOR=1
-    (=2 keeps it composited). It is composited again 1 s after that ends.
-    Solid windows above it in an allow zone leave compositing with it.
+    (=2 keeps it composited). Solid windows above it in an allow zone leave
+    compositing with it; any other window above it that overlaps it brings it
+    back at once. Other changes composite it again 1 s after they happen.
     --unredir-allow-zone WxH+X+Y
     With --unredir-fullscreen, look past solid windows that lie entirely inside
     this X geometry on their monitor (a negative offset anchors to the
@@ -2959,13 +2960,33 @@ check_unredir(Display *dpy) {
   now = get_time_in_milliseconds();
   for (w = list; w; w = w->next) {
     bool want = false;
+    int delay = UNREDIR_DELAY_MS;
 
     if (win_unredir_candidate(w)) {
       unredir_win uw = win_to_unredir(w);
       want = unredir_walk_window(&walk, &uw, g_monitors, g_nmonitors,
                                  g_unredir_zones, g_unredir_nzones);
+      /* Still covering its monitor, but a window above it that cannot be
+       * shown with it (e.g. the Alt-Tab list) took the top: redirect at once
+       * so that window is visible. */
+      int m = want || !w->unredir.unredirected ? -1
+        : unredir_covered_monitor(&uw, g_monitors, g_nmonitors);
+      if (m >= 0 && unredir_top_qualifies(uw.bypass, uw.solid, uw.x, uw.y,
+                                          uw.width, uw.height, &g_monitors[m])) {
+        for (win *p = list; p != w; p = p->next) {
+          unredir_win pw;
+          if (!win_unredir_candidate(p)) continue;
+          pw = win_to_unredir(p);
+          if (unredir_blocks(&pw, &uw, &g_monitors[m],
+                             &g_unredir_zones[m * g_unredir_nspecs],
+                             g_unredir_nspecs)) {
+            delay = 0;
+            break;
+          }
+        }
+      }
     }
-    switch (unredir_step(&w->unredir, want, now, UNREDIR_DELAY_MS)) {
+    switch (unredir_step(&w->unredir, want, now, delay)) {
       case UNREDIR_UNREDIRECT: unredirect_win(dpy, w); break;
       case UNREDIR_REDIRECT: redirect_win(dpy, w); break;
       case UNREDIR_KEEP: break;

@@ -86,16 +86,31 @@ unredir_covered_monitor(const unredir_win *w,
   return -1;
 }
 
+static bool
+rects_overlap(int ax, int ay, int aw, int ah, int bx, int by, int bw, int bh) {
+  return (int64_t)ax + aw > bx && (int64_t)ay + ah > by
+    && ax < (int64_t)bx + bw && ay < (int64_t)by + bh;
+}
+
 bool
 unredir_companion_qualifies(const unredir_win *p, const unredir_win *g,
                             const unredir_zone *zones, int nzones) {
-  bool overlaps = (int64_t)p->x + p->width > g->x
-    && (int64_t)p->y + p->height > g->y
-    && p->x < (int64_t)g->x + g->width
-    && p->y < (int64_t)g->y + g->height;
+  return rects_overlap(p->x, p->y, p->width, p->height,
+                       g->x, g->y, g->width, g->height)
+    && unredir_zone_skips(p->solid, zones, nzones,
+                          p->x, p->y, p->width, p->height);
+}
 
-  return overlaps && unredir_zone_skips(p->solid, zones, nzones,
-                                        p->x, p->y, p->width, p->height);
+bool
+unredir_blocks(const unredir_win *p, const unredir_win *g,
+               const unredir_zone *monitor,
+               const unredir_zone *zones, int nzones) {
+  return rects_overlap(p->x, p->y, p->width, p->height,
+                       monitor->x, monitor->y, monitor->width, monitor->height)
+    && rects_overlap(p->x, p->y, p->width, p->height,
+                     g->x, g->y, g->width, g->height)
+    && !unredir_zone_skips(p->solid, zones, nzones,
+                           p->x, p->y, p->width, p->height);
 }
 
 unredir_action
@@ -107,7 +122,8 @@ unredir_step(unredir_state *s, bool want, int64_t now_ms, int delay_ms) {
     return UNREDIR_UNREDIRECT;
   }
   if (!s->unredirected) return UNREDIR_KEEP;
-  if (!s->redirect_pending) {
+  /* a shorter delay (0: at once) overrides a pending, later deadline */
+  if (!s->redirect_pending || now_ms + delay_ms < s->redirect_at) {
     s->redirect_pending = true;
     s->redirect_at = now_ms + delay_ms;
   }
