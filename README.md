@@ -136,11 +136,14 @@ All options:
     Unredirect a window while it is the topmost window on a monitor and is
     opaque and covers that monitor, or covers it and sets
     _NET_WM_BYPASS_COMPOSITOR=1; a window with _NET_WM_BYPASS_COMPOSITOR=2
-    never is. Only that window leaves compositing; everything else, including
-    the other monitors and windows above it, stays composited. Full-screen
-    games then skip the compositor's copies and can page-flip. Monitors come
-    from XRandR (the whole root without it). The window is composited again
-    once the condition has been false for 1 s. Off by default.
+    never is. Only that window leaves compositing, together with solid windows
+    above it that overlap it and lie inside an --unredir-allow-zone on its
+    monitor (the X server then stacks them); everything else, including the
+    other monitors, stays composited. Any other window above it brings it
+    back to compositing after 1 s. Full-screen games then skip the
+    compositor's copies and can page-flip. Monitors come from XRandR (the
+    whole root without it). The window is composited again once the
+    condition has been false for 1 s. Off by default.
    --unredir-allow-zone WxH+X+Y
     With --unredir-fullscreen, a solid (opaque, non-ARGB) window that lies
     entirely inside this X geometry does not count as the topmost window on

@@ -71,6 +71,33 @@ unredir_walk_window(unredir_walk *walk, const unredir_win *w,
   return want;
 }
 
+int
+unredir_covered_monitor(const unredir_win *w,
+                        const unredir_zone *monitors, int nmonitors) {
+  int m;
+
+  for (m = 0; m < nmonitors; m++) {
+    const unredir_zone *mon = &monitors[m];
+    if (w->x <= mon->x && w->y <= mon->y
+        && (int64_t)w->x + w->width >= (int64_t)mon->x + mon->width
+        && (int64_t)w->y + w->height >= (int64_t)mon->y + mon->height)
+      return m;
+  }
+  return -1;
+}
+
+bool
+unredir_companion_qualifies(const unredir_win *p, const unredir_win *g,
+                            const unredir_zone *zones, int nzones) {
+  bool overlaps = (int64_t)p->x + p->width > g->x
+    && (int64_t)p->y + p->height > g->y
+    && p->x < (int64_t)g->x + g->width
+    && p->y < (int64_t)g->y + g->height;
+
+  return overlaps && unredir_zone_skips(p->solid, zones, nzones,
+                                        p->x, p->y, p->width, p->height);
+}
+
 unredir_action
 unredir_step(unredir_state *s, bool want, int64_t now_ms, int delay_ms) {
   if (want) {

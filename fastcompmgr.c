@@ -98,6 +98,7 @@ static unredir_zone g_unredir_zones[UNREDIR_MAX_ZONES * UNREDIR_MAX_MONITORS];
 static int g_unredir_nzones;
 static unredir_zone g_monitors[UNREDIR_MAX_MONITORS];
 static int g_nmonitors;
+static int g_randr_event = -1; /* RandR event base, set only with --unredir-fullscreen */
 static Bool g_paint_ignore_region_is_dirty = True;
 static uint64_t stats_events, stats_damage_events, stats_paints;
 static uint64_t stats_shadow_windows, stats_submit_ms;
@@ -1372,7 +1373,7 @@ paint_all(Display *dpy, XserverRegion region) {
     }
     if(!w->paint_needed) continue;
 
-    if (unlikely(w->unredir.unredirected)) {
+    if (unlikely(w->unredir.unredirected || w->unredir_companion)) {
       /* The server draws it: occlude what lies below, paint nothing, and keep
        * the copy to the root out of all of it. Redirected windows above it
        * do not clip it, so painting them there would damage it and repaint
@@ -1566,7 +1567,7 @@ paint_all(Display *dpy, XserverRegion region) {
 
 #if ! MONITOR_REPAINT
   if (unlikely(g_unredir_count)) {
-    /* never paint over an unredirected window's visible part */
+    /* never paint into an unredirected window's area */
     XFixesSetPictureClipRegion(dpy, root_picture, 0, 0, screen_damage);
   }
   XFixesSetPictureClipRegion(dpy, root_buffer, 0, 0, screen_damage);
@@ -2717,6 +2718,7 @@ usage(char *program, int exitcode) {
     Unredirect only the topmost window of a monitor while it is opaque and
     covers its monitor, or covers it and sets _NET_WM_BYPASS_COMPOSITOR=1
     (=2 keeps it composited). It is composited again 1 s after that ends.
+    Solid windows above it in an allow zone leave compositing with it.
     --unredir-allow-zone WxH+X+Y
     With --unredir-fullscreen, look past solid windows that lie entirely inside
     this X geometry on their monitor (a negative offset anchors to the
@@ -2862,6 +2864,24 @@ update_unredir_layout(void) {
   }
 }
 
+/* Is this a painted window the unredirect decision looks at? */
+static bool
+win_unredir_candidate(win *w) {
+  return w->a.map_state == IsViewable && !w->destroyed
+    && w->a.class != InputOnly && w->damaged
+    && w->hidden_type != HIDDEN_YES;
+}
+
+static unredir_win
+win_to_unredir(win *w) {
+  return (unredir_win){
+    w->a.x, w->a.y,
+    w->a.width + w->a.border_width * 2,
+    w->a.height + w->a.border_width * 2,
+    w->mode == WINDOW_SOLID && w->opacity == OPAQUE && !HAS_FRAME_OPACITY(w),
+    w->bypass_compositor };
+}
+
 /* Unredirect this one window; root's RedirectSubwindows gave each child its
  * own redirect owned by us, so only this child leaves compositing. */
 static void
@@ -2884,7 +2904,8 @@ unredirect_win(Display *dpy, win *w) {
   clip_changed = True;
   set_paint_ignore_region_dirty();
   if (print_stats)
-    fprintf(stderr, "fastcompmgr: unredirected window 0x%lx\n", w->id);
+    fprintf(stderr, "fastcompmgr: unredirected window 0x%lx%s\n", w->id,
+      w->unredir_companion ? " (above game)" : "");
 }
 
 /* Composite the window again; paint_all re-creates its pixmap and picture. */
@@ -2896,15 +2917,17 @@ redirect_win(Display *dpy, win *w) {
   clip_changed = True;
   set_paint_ignore_region_dirty();
   if (print_stats)
-    fprintf(stderr, "fastcompmgr: redirected window 0x%lx\n", w->id);
+    fprintf(stderr, "fastcompmgr: redirected window 0x%lx%s\n", w->id,
+      w->unredir_companion ? " (above game)" : "");
 }
 
 /* An unredirected window is unmapped or destroyed: redirect it again right
  * away if it still exists, and forget its state. */
 static void
 unredir_drop_win(Display *dpy, win *w, Bool exists) {
-  if (!w->unredir.unredirected) return;
+  if (!w->unredir.unredirected && !w->unredir_companion) return;
   w->unredir = (unredir_state){0};
+  w->unredir_companion = false;
   g_unredir_count--;
   if (exists) {
     /* it may be gone already by the time we see the UnmapNotify */
@@ -2937,15 +2960,8 @@ check_unredir(Display *dpy) {
   for (w = list; w; w = w->next) {
     bool want = false;
 
-    if (w->a.map_state == IsViewable && !w->destroyed
-        && w->a.class != InputOnly && w->damaged
-        && w->hidden_type != HIDDEN_YES) {
-      unredir_win uw = {
-        w->a.x, w->a.y,
-        w->a.width + w->a.border_width * 2,
-        w->a.height + w->a.border_width * 2,
-        w->mode == WINDOW_SOLID && w->opacity == OPAQUE && !HAS_FRAME_OPACITY(w),
-        w->bypass_compositor };
+    if (win_unredir_candidate(w)) {
+      unredir_win uw = win_to_unredir(w);
       want = unredir_walk_window(&walk, &uw, g_monitors, g_nmonitors,
                                  g_unredir_zones, g_unredir_nzones);
     }
@@ -2953,6 +2969,35 @@ check_unredir(Display *dpy) {
       case UNREDIR_UNREDIRECT: unredirect_win(dpy, w); break;
       case UNREDIR_REDIRECT: redirect_win(dpy, w); break;
       case UNREDIR_KEEP: break;
+    }
+  }
+
+  /* Solid windows in an allow zone above an unredirected game, overlapping
+   * it, leave compositing with it, so the X server stacks them; they follow
+   * the game back at once. */
+  for (w = list; g_unredir_count && w; w = w->next) {
+    bool want = false;
+
+    if (w->unredir.unredirected) continue;
+    if (win_unredir_candidate(w)) {
+      unredir_win pw = win_to_unredir(w);
+      for (win *g = w->next; g && !want; g = g->next) {
+        unredir_win gw;
+        int m;
+
+        if (!g->unredir.unredirected) continue;
+        gw = win_to_unredir(g);
+        m = unredir_covered_monitor(&gw, g_monitors, g_nmonitors);
+        want = m >= 0 && unredir_companion_qualifies(&pw, &gw,
+          &g_unredir_zones[m * g_unredir_nspecs], g_unredir_nspecs);
+      }
+    }
+    if (want && !w->unredir_companion) {
+      w->unredir_companion = true;
+      unredirect_win(dpy, w);
+    } else if (!want && w->unredir_companion) {
+      redirect_win(dpy, w);
+      w->unredir_companion = false;
     }
   }
 }
@@ -3318,6 +3363,11 @@ main(int argc, char **argv) {
         &randr_error_base) ? XRRGetScreenInfo(dpy, root) : NULL;
     short rate = cfg ? XRRConfigCurrentRate(cfg) : 0;
     if (cfg) XRRFreeScreenConfigInfo(cfg);
+    if (cfg && unredir_fullscreen) {
+      /* re-read the monitors when the layout changes */
+      g_randr_event = randr_event_base;
+      XRRSelectInput(dpy, root, RRScreenChangeNotifyMask);
+    }
     g_paint_interval_ms = (rate > 0) ? ((1000 + rate - 1) / rate) : 16;
     if (g_override_refresh_rate > 0)
       g_paint_interval_ms = (1000 + g_override_refresh_rate - 1) / g_override_refresh_rate;
@@ -3580,7 +3630,11 @@ main(int argc, char **argv) {
           exit(0);
           break;
         default:
-          if (has_shape && ev.type == shape_event + ShapeNotify) {
+          if (g_randr_event >= 0
+              && ev.type == g_randr_event + RRScreenChangeNotify) {
+            XRRUpdateConfiguration(&ev);
+            update_unredir_layout();
+          } else if (has_shape && ev.type == shape_event + ShapeNotify) {
             handle_shape_notify(dpy, (XShapeEvent *)&ev);
           } else if (likely(ev.type == damage_event + XDamageNotify)) {
             if (print_stats) stats_damage_events++;

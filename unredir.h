@@ -75,6 +75,16 @@ bool unredir_walk_window(unredir_walk *walk, const unredir_win *w,
                          const unredir_zone *monitors, int nmonitors,
                          const unredir_zone *zones, int nzones);
 
+/* Index of the first monitor the window covers, or -1. */
+int unredir_covered_monitor(const unredir_win *w,
+                            const unredir_zone *monitors, int nmonitors);
+
+/* May window p, stacked above the unredirected window g, be unredirected
+ * along with it? True when p is solid, lies entirely inside one of the zones
+ * (those of g's monitor) and overlaps g. */
+bool unredir_companion_qualifies(const unredir_win *p, const unredir_win *g,
+                                 const unredir_zone *zones, int nzones);
+
 /* Feed the current decision; returns what the caller must do now. */
 unredir_action unredir_step(unredir_state *s, bool want, int64_t now_ms,
                             int delay_ms);

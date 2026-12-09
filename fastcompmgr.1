@@ -90,8 +90,12 @@ Prints one line of rendering statistics per second to standard error.
 Unredirects a window while it is the topmost window on a monitor and is opaque
 and covers that monitor, or covers it and sets _NET_WM_BYPASS_COMPOSITOR to 1.
 A window with _NET_WM_BYPASS_COMPOSITOR set to 2 never is. Only that window
-leaves compositing; everything else, including the other monitors and windows
-above it, stays composited. Monitors come from XRandR (the whole root without
+leaves compositing, together with solid windows above it that overlap it and
+lie inside an
+.B \-\-unredir-allow-zone
+on its monitor (the X server then stacks them); everything else, including the
+other monitors, stays composited. Any other window above it brings it back to
+compositing after one second. Monitors come from XRandR (the whole root without
 it). The window is composited again once the condition has been false for one
 second. Off by default.
 .TP

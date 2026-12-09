@@ -86,6 +86,7 @@ typedef struct _win {
   bool userdefined_opacity; // Do not set inactive opacity, if the client requests a custom
   int bypass_compositor; /* _NET_WM_BYPASS_COMPOSITOR, read only with --unredir-fullscreen */
   unredir_state unredir; /* --unredir-fullscreen: this window alone is unredirected */
+  bool unredir_companion; /* unredirected with the game below it (allow zone) */
   hiddentype hidden_type;
   wintype window_type;
   shadowtype shadow_type;

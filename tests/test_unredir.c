@@ -135,6 +135,30 @@ test_allow_zone(void)
     CHECK(!unredir_zone_skips(true, &z, 0, 1500, 100, 300, 200));
 }
 
+static void
+test_companion(void)
+{
+    const unredir_zone_spec spec = { 0, 40, 620, 360, true, false };
+    const unredir_win game = { 1920, 0, 1920, 1080, true, 0 };
+    const unredir_win popup = { 3400, 100, 300, 200, true, 0 };
+    const unredir_win argb_popup = { 3400, 100, 300, 200, false, 0 };
+    const unredir_win outside = { 2400, 100, 300, 200, true, 0 };
+    const unredir_win other_mon = { 1500, 100, 300, 200, true, 0 };
+    unredir_zone zones[2];
+    int m = unredir_covered_monitor(&game, two_mons, 2);
+
+    zones[0] = unredir_zone_resolve(&spec, &two_mons[0]);
+    zones[1] = unredir_zone_resolve(&spec, &two_mons[1]);
+    CHECK(m == 1);
+    /* the game's monitor's zone only */
+    CHECK(unredir_companion_qualifies(&popup, &game, &zones[m], 1));
+    CHECK(!unredir_companion_qualifies(&argb_popup, &game, &zones[m], 1));
+    CHECK(!unredir_companion_qualifies(&outside, &game, &zones[m], 1));
+    /* inside the zone of the other monitor */
+    CHECK(!unredir_companion_qualifies(&other_mon, &game, &zones[m], 1));
+    CHECK(unredir_covered_monitor(&other_mon, two_mons, 2) == -1);
+}
+
 int
 main(void)
 {
@@ -142,6 +166,7 @@ main(void)
     test_hysteresis();
     test_allow_zone();
     test_per_monitor();
+    test_companion();
     if (failures) {
         fprintf(stderr, "%d unredir check(s) failed\n", failures);
         return 1;
