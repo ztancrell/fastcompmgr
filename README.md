@@ -16,7 +16,8 @@ this feature was just added, cherry picked some later compton commits
 to get rid of spurious segfaults and memleaks and made that version even
 faster, based on profiling.
 For example, window move- and resize events are coalesced and all repaint work
-is paced to the display refresh rate. Occluded windows are not
+is paced to the display's vblank (X Present extension; without it, to a timer
+at the display refresh rate). Occluded windows are not
 painted and memory allocations/deallocations are largely avoided,
 allowing for faster repaints of the screen.
 
@@ -65,6 +66,7 @@ Otherwise, install the development versions of the following libraries:
 * libxfixes
 * libxrender
 * libxrandr
+* libxpresent
 * libxext
 * pkg-config
 * make
@@ -129,9 +131,16 @@ All options:
     --shadow-blue value
     Blue color value of shadow (0.0 - 1.0, defaults to 0).
    --refresh-rate N
-    Override display refresh rate in Hz (0 = autodetect via XRandR, default).
+    Refresh rate in Hz of the fallback paint timer (0 = autodetect via XRandR,
+    default). Paints follow the display's vblank through the X Present
+    extension, at most one per vblank, and the first change after idle paints
+    at once; the rate then no longer limits paints. The timer paces paints
+    only without Present, or while no vblank arrives (monitor off).
    --print-stats
     Print one-line rendering statistics once per second to stderr.
+    vblanks counts vblank events; vblank-paints, first-paints (first change
+    after idle, painted at once) and timer-paints (fallback timer) add up to
+    paints.
     hidden-damage counts damage from fully covered, hidden (minimized) or
     off-screen windows, which causes no paint. skipped-windows counts solid
     windows a paint left out because they lie outside its damage.

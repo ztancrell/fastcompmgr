@@ -20,5 +20,6 @@ fastcompmgr
 /tests/test_ringbuffer_no_modulo
 /tests/test_x11_window_lifecycle
 /tests/test_unredir
+/tests/test_pacing
 *~
 .geany

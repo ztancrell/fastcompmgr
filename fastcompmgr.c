@@ -31,6 +31,7 @@
 #include <X11/extensions/Xdamage.h>
 #include <X11/extensions/Xrender.h>
 #include <X11/extensions/Xrandr.h>
+#include <X11/extensions/Xpresent.h>
 #include <X11/extensions/shape.h>
 
 #include "cm-global.h"
@@ -39,6 +40,7 @@
 #include "cm-util.h"
 #include "cm-window.h"
 #include "comp_rect.h"
+#include "pacing.h"
 #include "ringbuffer.h"
 #include "unredir.h"
 
@@ -106,7 +108,14 @@ static unredir_zone g_monitors[UNREDIR_MAX_MONITORS];
 static int g_nmonitors;
 static int g_randr_event = -1; /* RandR event base, set only with --unredir-fullscreen */
 static Bool g_paint_ignore_region_is_dirty = True;
+/* Paints follow the vblank (Present NotifyMSC on the root window); without
+ * the Present extension they follow the g_paint_interval_ms timer. */
+static Bool g_vblank_pacing;
+static int g_present_opcode;
+static pace_state g_pace;
 static uint64_t stats_events, stats_damage_events, stats_paints;
+static uint64_t stats_vblanks, stats_vblank_paints, stats_first_paints;
+static uint64_t stats_timer_paints;
 static uint64_t stats_shadow_windows, stats_submit_ms;
 static uint64_t stats_hidden_damage, stats_skipped_windows;
 static int64_t stats_started_ms;
@@ -2892,9 +2901,16 @@ usage(char *program, int exitcode) {
     --shadow-blue value
     Blue color value of shadow (0.0 - 1.0, defaults to 0).
     --refresh-rate N
-    Override display refresh rate in Hz (0 = autodetect via XRandR, default).
+    Refresh rate in Hz of the fallback paint timer (0 = autodetect via XRandR,
+    default). Paints follow the display's vblank through the X Present
+    extension, at most one per vblank, and the first change after idle paints
+    at once; the rate then no longer limits paints. The timer paces paints
+    only without Present, or while no vblank arrives (monitor off).
     --print-stats
     Print one-line rendering statistics once per second to stderr.
+    vblanks counts vblank events; vblank-paints, first-paints (first change
+    after idle, painted at once) and timer-paints (fallback timer) add up to
+    paints.
     --unredir-fullscreen
     Unredirect only the topmost window of a monitor while it is opaque and
     covers its monitor, or covers it and sets _NET_WM_BYPASS_COMPOSITOR=1
@@ -2971,12 +2987,13 @@ static void run_configures(Display *dpy){
   }
 }
 
-static void
+/* Returns whether it painted. */
+static Bool
 do_paint(Display *dpy){
    int64_t started_at;
    int64_t submitted_at;
 
-   if (!all_damage_is_dirty) return;
+   if (!all_damage_is_dirty) return False;
    started_at = get_time_in_milliseconds();
    paint_all(dpy, all_damage, g_damage_bounds);
    if (synchronize) {
@@ -2992,6 +3009,7 @@ do_paint(Display *dpy){
    g_last_paint_ms = submitted_at;
    all_damage_is_dirty = False;
    clip_changed = False;
+   return True;
 }
 
 static void
@@ -3009,16 +3027,22 @@ report_stats(void) {
   if (elapsed < 1000) return;
 
   fprintf(stderr,
-    "fastcompmgr stats: events=%llu damage=%llu paints=%llu hidden-damage=%llu skipped-windows=%llu shadows=%llu submit-ms=%llu interval-ms=%lld\n",
+    "fastcompmgr stats: events=%llu damage=%llu paints=%llu vblanks=%llu vblank-paints=%llu first-paints=%llu timer-paints=%llu hidden-damage=%llu skipped-windows=%llu shadows=%llu submit-ms=%llu interval-ms=%lld\n",
     (unsigned long long)stats_events,
     (unsigned long long)stats_damage_events,
     (unsigned long long)stats_paints,
+    (unsigned long long)stats_vblanks,
+    (unsigned long long)stats_vblank_paints,
+    (unsigned long long)stats_first_paints,
+    (unsigned long long)stats_timer_paints,
     (unsigned long long)stats_hidden_damage,
     (unsigned long long)stats_skipped_windows,
     (unsigned long long)stats_shadow_windows,
     (unsigned long long)stats_submit_ms,
     (long long)elapsed);
   stats_events = stats_damage_events = stats_paints = 0;
+  stats_vblanks = stats_vblank_paints = stats_first_paints = 0;
+  stats_timer_paints = 0;
   stats_hidden_damage = stats_skipped_windows = 0;
   stats_shadow_windows = stats_submit_ms = 0;
   stats_started_ms = now;
@@ -3297,8 +3321,65 @@ flush_damage(Display *dpy) {
   }
 }
 
+/* Vblank pacing: at most one paint per vblank, the first change after idle
+ * at once. Fades step when a paint is allowed, so once per vblank. */
+static void
+check_paint_vblank(Display *dpy){
+  int64_t now = get_time_in_milliseconds();
+  Bool wants = g_configure_needed || all_damage_is_dirty || g_damage_pending
+    || fades;
+  pace_action action = pace_decide(&g_pace, wants, now, g_paint_interval_ms);
+  uint64_t *paint_stat = &stats_first_paints;
+  uint64_t target_msc;
+  uint32_t serial;
+
+  switch (action) {
+    case PACE_IDLE:
+    case PACE_HOLD:
+      break;
+    case PACE_WATCHDOG:
+      pace_abandon(&g_pace);
+      paint_stat = &stats_timer_paints;
+      /* fall through */
+    case PACE_PAINT:
+      if (action == PACE_PAINT && !g_pace.painted_since_vblank
+          && now - g_pace.last_msc_ms < g_paint_interval_ms)
+        paint_stat = &stats_vblank_paints;
+      if (fade_timeout() == 0) {
+        run_fades(dpy);
+        /* a finished fade can make a window opaque */
+        g_unredir_check_needed = True;
+      }
+      if (g_configure_needed) {
+        g_configure_needed = False;
+        run_configures(dpy);
+      }
+      flush_damage(dpy);
+      if (do_paint(dpy)) {
+        pace_painted(&g_pace, g_last_paint_ms);
+        if (print_stats) (*paint_stat)++;
+      } else {
+        /* Only hidden damage: pace its re-arm like a paint, or a hidden
+         * animating window would be re-armed once per frame. */
+        pace_painted(&g_pace, now);
+      }
+      break;
+    case PACE_ARM:
+    case PACE_QUERY:
+      /* sent by the XPending() flush before the next poll() */
+      serial = pace_arm(&g_pace, action == PACE_QUERY, now, &target_msc);
+      XPresentNotifyMSC(dpy, root, serial, target_msc, 0, 0);
+      break;
+  }
+}
+
 static void
 check_paint(Display *dpy){
+  if (g_vblank_pacing) {
+    check_unredir(dpy);
+    check_paint_vblank(dpy);
+    return;
+  }
   if (fade_timeout() == 0) {
     run_fades(dpy);
     /* a finished fade can make a window opaque */
@@ -3317,7 +3398,7 @@ check_paint(Display *dpy){
       /* Only hidden damage: pace its re-arm like a paint, or a hidden
        * animating window would be re-armed once per frame. */
       if (!all_damage_is_dirty) g_last_paint_ms = now;
-      do_paint(dpy);
+      if (do_paint(dpy) && print_stats) stats_timer_paints++;
     }
   }
 }
@@ -3326,7 +3407,15 @@ static int
 paint_timeout(void) {
   int timeout = fade_timeout();
 
-  if (g_configure_needed || all_damage_is_dirty || g_damage_pending) {
+  if (g_vblank_pacing) {
+    Bool dirty = g_configure_needed || all_damage_is_dirty || g_damage_pending;
+    /* While a notify is pending the vblank steps the fades, not the fade
+     * timer; the wait is then the watchdog's, or none when nothing is left
+     * to paint. */
+    if (dirty || g_pace.notify_pending)
+      timeout = pace_timeout(&g_pace, dirty || fades,
+        get_time_in_milliseconds(), g_paint_interval_ms);
+  } else if (g_configure_needed || all_damage_is_dirty || g_damage_pending) {
     int64_t remaining = g_paint_interval_ms
       - (get_time_in_milliseconds() - g_last_paint_ms);
     int paint_wait = remaining <= 0 ? 0
@@ -3688,6 +3777,18 @@ main(int argc, char **argv) {
     if (g_paint_interval_ms < 1) g_paint_interval_ms = 1;  // ponytail: floor; interval 0 would disable throttle + spin
   }
 
+  {
+    int present_event_base, present_error_base;
+    if (XPresentQueryExtension(dpy, &g_present_opcode, &present_event_base,
+          &present_error_base)) {
+      XPresentSelectInput(dpy, root, PresentCompleteNotifyMask);
+      g_vblank_pacing = True;
+    }
+    if (print_stats)
+      fprintf(stderr, "fastcompmgr stats: pacing=%s fallback-interval-ms=%d\n",
+        g_vblank_pacing ? "vblank" : "timer", g_paint_interval_ms);
+  }
+
   black_picture = solid_picture(dpy, True, 1, 0, 0, 0);
 
   // Allow for user-defined shadow color:
@@ -3739,6 +3840,7 @@ main(int argc, char **argv) {
       XFlush(dpy);
     }
     g_last_paint_ms = get_time_in_milliseconds();
+    pace_painted(&g_pace, g_last_paint_ms);
   }
 
   for (;;) {
@@ -3761,6 +3863,21 @@ main(int argc, char **argv) {
 
       XNextEvent(dpy, &ev);
       if (print_stats) stats_events++;
+      if (g_vblank_pacing && ev.type == GenericEvent
+          && ev.xcookie.extension == g_present_opcode) {
+        if (XGetEventData(dpy, &ev.xcookie)) {
+          if (ev.xcookie.evtype == PresentCompleteNotify) {
+            XPresentCompleteNotifyEvent *ce = ev.xcookie.data;
+            if (ce->kind == PresentCompleteKindNotifyMSC
+                && pace_event(&g_pace, ce->serial_number, ce->msc,
+                     get_time_in_milliseconds())
+                && print_stats)
+              stats_vblanks++;
+          }
+          XFreeEventData(dpy, &ev.xcookie);
+        }
+        goto next_event;
+      }
       /* A window's drawing does not change the unredirect decision; its
        * first damage does (damage_win flags it), and so do only some
        * properties (the PropertyNotify case flags those). */

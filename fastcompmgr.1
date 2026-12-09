@@ -81,10 +81,18 @@ Specifies shadow green intensity. (0.0 - 1.0)
 Specifies shadow blue intensity. (0.0 - 1.0)
 .TP
 .BI \-\-refresh-rate\ Hz
-Overrides the display refresh rate. Zero selects XRandR autodetection.
+Sets the refresh rate of the fallback paint timer. Zero selects XRandR
+autodetection. Paints follow the display's vblank through the X Present
+extension: at most one paint per vblank, and the first change after idle paints
+at once. The rate then no longer limits paints. The timer paces paints only
+when the server has no Present extension, or while no vblank arrives for two
+timer intervals (monitor off).
 .TP
 .B \-\-print-stats
 Prints one line of rendering statistics per second to standard error.
+It counts vblank events (vblanks) and splits paints into vblank-paints,
+first-paints (the first change after idle, painted at once) and timer-paints
+(the fallback timer).
 hidden-damage counts damage reports from fully covered, hidden (minimized) or
 off-screen windows, which cause no paint. skipped-windows counts solid windows
 a paint left out because they lie outside its damage.
