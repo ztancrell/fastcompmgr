@@ -25,6 +25,29 @@ typedef struct {
   int64_t redirect_at;
 } unredir_state;
 
+/* At most this many --unredir-allow-zone options. */
+#define UNREDIR_MAX_ZONES 8
+
+/* A zone as XParseGeometry returned it: a negative offset anchors the zone
+ * to the right or bottom edge of the root. */
+typedef struct {
+  int x, y, width, height;
+  bool x_negative, y_negative;
+} unredir_zone_spec;
+
+/* A zone in root coordinates. */
+typedef struct {
+  int x, y, width, height;
+} unredir_zone;
+
+unredir_zone unredir_zone_resolve(const unredir_zone_spec *spec,
+                                  int root_width, int root_height);
+
+/* Should the unredirect check look past this window? True when it is solid
+ * and lies entirely inside one of the zones. */
+bool unredir_zone_skips(bool solid, const unredir_zone *zones, int nzones,
+                        int x, int y, int width, int height);
+
 /* Does the topmost viewable window ask for the screen to be unredirected?
  * x, y, width, height are its outer geometry (border included). */
 bool unredir_top_qualifies(int bypass, bool opaque,

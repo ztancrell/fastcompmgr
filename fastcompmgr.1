@@ -4,7 +4,7 @@
 fastcompmgr \- a _fast_ compositor for X11
 .SH SYNOPSIS
 .nf
-.B fastcompmgr [\-d display] [\-r radius] [\-o opacity] [\-l left-offset] [\-t top-offset] [\-m opacity] [\-i opacity] [\-e opacity] [\-I step] [\-O step] [\-D milliseconds] [\-cCfFS] [\-\-shadow-red value] [\-\-shadow-green value] [\-\-shadow-blue value] [\-\-refresh-rate Hz] [\-\-print-stats] [\-\-unredir-fullscreen]
+.B fastcompmgr [\-d display] [\-r radius] [\-o opacity] [\-l left-offset] [\-t top-offset] [\-m opacity] [\-i opacity] [\-e opacity] [\-I step] [\-O step] [\-D milliseconds] [\-cCfFS] [\-\-shadow-red value] [\-\-shadow-green value] [\-\-shadow-blue value] [\-\-refresh-rate Hz] [\-\-print-stats] [\-\-unredir-fullscreen] [\-\-unredir-allow-zone geometry]
 .fi
 .SH DESCRIPTION
 .B fastcompmgr
@@ -92,6 +92,16 @@ and covers the whole screen, or covers it and sets
 _NET_WM_BYPASS_COMPOSITOR to 1. A window with _NET_WM_BYPASS_COMPOSITOR set
 to 2 never does. Compositing resumes once the condition has been false for one
 second. Off by default.
+.TP
+.BI \-\-unredir-allow-zone\ geometry
+With
+.BR \-\-unredir-fullscreen ,
+a solid (opaque, non-ARGB) window that lies entirely inside this X geometry
+(WxH+X+Y) does not count as the topmost window, so it does not end
+unredirection. A negative offset anchors the zone to the right or bottom edge:
+620x360\-0+40 is a top-right box for dunst notifications. Can be given up to
+8 times. Ignored, with a warning, without
+.BR \-\-unredir-fullscreen .
 .SH BUGS
 Bugs may be reported to https://github.com/ztancrell/fastcompmgr
 .SH AUTHORS

@@ -139,6 +139,13 @@ All options:
     never does. Full-screen games then skip the compositor's copies and can
     page-flip. Compositing resumes once the condition has been false for 1 s.
     Off by default.
+   --unredir-allow-zone WxH+X+Y
+    With --unredir-fullscreen, a solid (opaque, non-ARGB) window that lies
+    entirely inside this X geometry does not count as the topmost window, so it
+    does not end unredirection. A negative offset anchors the zone to the right
+    or bottom edge: 620x360-0+40 is a top-right box for dunst notifications.
+    Can be given up to 8 times. Ignored, with a warning, without
+    --unredir-fullscreen.
 
 ~~~
 

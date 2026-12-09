@@ -91,6 +91,9 @@ int composite_opcode;
 static Bool unredir_fullscreen;
 static unredir_state g_unredir;
 static Bool g_unredir_check_needed; /* an event may have changed the decision */
+static unredir_zone_spec g_unredir_zone_specs[UNREDIR_MAX_ZONES];
+static unredir_zone g_unredir_zones[UNREDIR_MAX_ZONES];
+static int g_unredir_nzones;
 static Bool g_paint_ignore_region_is_dirty = True;
 static uint64_t stats_events, stats_damage_events, stats_paints;
 static uint64_t stats_shadow_windows, stats_submit_ms;
@@ -155,6 +158,8 @@ static void
 add_damage(Display *dpy, XserverRegion damage);
 static void
 report_stats(void);
+static void
+resolve_unredir_zones(void);
 
 int shadow_radius = 12;
 int shadow_offset_x = -15;
@@ -2257,6 +2262,7 @@ handle_ConfigureNotify(Display *dpy, XConfigureEvent *ce) {
       }
       root_width = ce->width;
       root_height = ce->height;
+      resolve_unredir_zones();
       if (all_damage && root_width > 0 && root_height > 0) {
         XRectangle full = { 0, 0, (unsigned short)root_width,
           (unsigned short)root_height };
@@ -2686,6 +2692,10 @@ usage(char *program, int exitcode) {
     Stop compositing while an opaque window covers the whole screen, or the
     full-screen window sets _NET_WM_BYPASS_COMPOSITOR=1 (=2 keeps compositing).
     Compositing resumes 1 s after the condition ends.
+    --unredir-allow-zone WxH+X+Y
+    With --unredir-fullscreen, look past solid windows that lie entirely inside
+    this X geometry (a negative offset anchors to the right or bottom edge),
+    e.g. 620x360-0+40 for top-right dunst notifications. Up to 8 times.
     )SOMERANDOMTEXT"
   );
   fprintf(stderr, "\n");
@@ -2806,14 +2816,27 @@ should_unredirect(void) {
     if (w->a.map_state != IsViewable || w->destroyed
         || w->a.class == InputOnly || !w->damaged
         || w->hidden_type == HIDDEN_YES) continue;
-    return unredir_top_qualifies(w->bypass_compositor,
-      w->mode == WINDOW_SOLID && w->opacity == OPAQUE && !HAS_FRAME_OPACITY(w),
-      w->a.x, w->a.y,
-      w->a.width + w->a.border_width * 2,
-      w->a.height + w->a.border_width * 2,
-      root_width, root_height);
+    bool solid = w->mode == WINDOW_SOLID && w->opacity == OPAQUE
+      && !HAS_FRAME_OPACITY(w);
+    int width = w->a.width + w->a.border_width * 2;
+    int height = w->a.height + w->a.border_width * 2;
+    /* e.g. a notification inside an --unredir-allow-zone */
+    if (unredir_zone_skips(solid, g_unredir_zones, g_unredir_nzones,
+                           w->a.x, w->a.y, width, height)) continue;
+    return unredir_top_qualifies(w->bypass_compositor, solid,
+      w->a.x, w->a.y, width, height, root_width, root_height);
   }
   return false;
+}
+
+static void
+resolve_unredir_zones(void) {
+  int i;
+
+  for (i = 0; i < g_unredir_nzones; i++) {
+    g_unredir_zones[i] = unredir_zone_resolve(&g_unredir_zone_specs[i],
+      root_width, root_height);
+  }
 }
 
 static void
@@ -2941,6 +2964,7 @@ main(int argc, char **argv) {
     { "refresh-rate", required_argument, NULL, 0 },
     { "print-stats", no_argument, NULL, 0 },
     { "unredir-fullscreen", no_argument, NULL, 0 },
+    { "unredir-allow-zone", required_argument, NULL, 0 },
     { 0, 0, 0, 0 },
   };
 
@@ -2990,6 +3014,23 @@ main(int argc, char **argv) {
           }
           case 5: print_stats = True; break;
           case 6: unredir_fullscreen = True; break;
+          case 7: {
+            int zx = 0, zy = 0;
+            unsigned int zw = 0, zh = 0;
+            int zflags = XParseGeometry(optarg, &zx, &zy, &zw, &zh);
+            if (!(zflags & WidthValue) || !(zflags & HeightValue)
+                || zw == 0 || zh == 0 || zw > 65535 || zh > 65535)
+              invalid_option("--unredir-allow-zone", optarg);
+            if (g_unredir_nzones >= UNREDIR_MAX_ZONES) {
+              fprintf(stderr, "At most %d --unredir-allow-zone options are allowed.\n",
+                UNREDIR_MAX_ZONES);
+              exit(2);
+            }
+            g_unredir_zone_specs[g_unredir_nzones++] = (unredir_zone_spec){
+              zx, zy, (int)zw, (int)zh,
+              (zflags & XNegative) != 0, (zflags & YNegative) != 0 };
+            break;
+          }
           default:
             fprintf(stderr, "Bug, unhandeled longopt_idx %d\n", longopt_idx);
             exit(2);
@@ -3079,6 +3120,12 @@ main(int argc, char **argv) {
   if (optind != argc) {
     fprintf(stderr, "Unexpected argument: %s\n", argv[optind]);
     usage(argv[0], 1);
+  }
+
+  if (g_unredir_nzones && !unredir_fullscreen) {
+    fprintf(stderr, "Warning: --unredir-allow-zone has no effect "
+      "without --unredir-fullscreen.\n");
+    g_unredir_nzones = 0;
   }
 
   if (no_dock_shadow) {
@@ -3196,6 +3243,7 @@ main(int argc, char **argv) {
   if(!root_init()){
     exit(1);
   }
+  resolve_unredir_zones();
 
   {
     // ponytail: XRRConfigCurrentRate is legacy/per-screen; one global cap. Per-output refresh only if mixed-rate multi-monitor matters.

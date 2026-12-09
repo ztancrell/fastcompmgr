@@ -16,6 +16,32 @@ unredir_top_qualifies(int bypass, bool opaque,
   return bypass == BYPASS_COMPOSITOR_YES || opaque;
 }
 
+unredir_zone
+unredir_zone_resolve(const unredir_zone_spec *spec,
+                     int root_width, int root_height) {
+  unredir_zone z = { spec->x, spec->y, spec->width, spec->height };
+
+  /* XParseGeometry gives "-0" as 0 and "-40" as -40 with the flag set. */
+  if (spec->x_negative) z.x = root_width + spec->x - spec->width;
+  if (spec->y_negative) z.y = root_height + spec->y - spec->height;
+  return z;
+}
+
+bool
+unredir_zone_skips(bool solid, const unredir_zone *zones, int nzones,
+                   int x, int y, int width, int height) {
+  int i;
+
+  if (!solid) return false;
+  for (i = 0; i < nzones; i++) {
+    const unredir_zone *z = &zones[i];
+    if (x >= z->x && y >= z->y
+        && (int64_t)x + width <= (int64_t)z->x + z->width
+        && (int64_t)y + height <= (int64_t)z->y + z->height) return true;
+  }
+  return false;
+}
+
 unredir_action
 unredir_step(unredir_state *s, bool want, int64_t now_ms, int delay_ms) {
   if (want) {

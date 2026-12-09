@@ -57,11 +57,37 @@ test_hysteresis(void)
     CHECK(unredir_timeout(&s, 1900) == -1);
 }
 
+static void
+test_allow_zone(void)
+{
+    /* 620x360-0+40: a top-right box, as XParseGeometry returns it */
+    const unredir_zone_spec spec = { 0, 40, 620, 360, true, false };
+    const unredir_zone_spec bottom = { -10, -20, 100, 50, true, true };
+    unredir_zone z = unredir_zone_resolve(&spec, 1920, 1080);
+    unredir_zone b = unredir_zone_resolve(&bottom, 1920, 1080);
+
+    CHECK(z.x == 1300 && z.y == 40 && z.width == 620 && z.height == 360);
+    CHECK(b.x == 1810 && b.y == 1010);
+    /* solid and fully inside */
+    CHECK(unredir_zone_skips(true, &z, 1, 1300, 40, 620, 360));
+    CHECK(unredir_zone_skips(true, &z, 1, 1500, 100, 300, 200));
+    /* one pixel outside, on each edge */
+    CHECK(!unredir_zone_skips(true, &z, 1, 1299, 40, 300, 200));
+    CHECK(!unredir_zone_skips(true, &z, 1, 1300, 39, 300, 200));
+    CHECK(!unredir_zone_skips(true, &z, 1, 1621, 40, 300, 200));
+    CHECK(!unredir_zone_skips(true, &z, 1, 1300, 201, 300, 200));
+    /* see-through window inside still counts */
+    CHECK(!unredir_zone_skips(false, &z, 1, 1500, 100, 300, 200));
+    /* no zones */
+    CHECK(!unredir_zone_skips(true, &z, 0, 1500, 100, 300, 200));
+}
+
 int
 main(void)
 {
     test_decision();
     test_hysteresis();
+    test_allow_zone();
     if (failures) {
         fprintf(stderr, "%d unredir check(s) failed\n", failures);
         return 1;
