@@ -92,7 +92,8 @@ timer intervals (monitor off).
 Prints one line of rendering statistics per second to standard error.
 It counts vblank events (vblanks) and splits paints into vblank-paints,
 first-paints (the first change after idle, painted at once) and timer-paints
-(the fallback timer).
+(the fallback timer). direct-paints counts paints whose damage lay in one
+opaque window, drawn straight to the screen without the back buffer.
 hidden-damage counts damage reports from fully covered, hidden (minimized) or
 off-screen windows, which cause no paint. skipped-windows counts solid windows
 a paint left out because they lie outside its damage.

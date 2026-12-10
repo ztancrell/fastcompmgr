@@ -117,7 +117,7 @@ static uint64_t stats_events, stats_damage_events, stats_paints;
 static uint64_t stats_vblanks, stats_vblank_paints, stats_first_paints;
 static uint64_t stats_timer_paints;
 static uint64_t stats_shadow_windows, stats_submit_ms;
-static uint64_t stats_hidden_damage, stats_skipped_windows;
+static uint64_t stats_hidden_damage, stats_skipped_windows, stats_direct_paints;
 static int64_t stats_started_ms;
 
 Atom win_type[NUM_WINTYPES];
@@ -1372,6 +1372,22 @@ win_paint_needed(win* w, CompRect* ignore_reg){
     return rect_paint_needed(ignore_reg, &w_rect);
 }
 
+/* Where w's picture lands on the root. */
+static void
+win_paint_rect(const win *w, int *x, int *y, int *wid, int *hei) {
+#if HAS_NAME_WINDOW_PIXMAP
+  *x = w->a.x;
+  *y = w->a.y;
+  *wid = w->a.width + w->a.border_width * 2;
+  *hei = w->a.height + w->a.border_width * 2;
+#else
+  *x = w->a.x + w->a.border_width;
+  *y = w->a.y + w->a.border_width;
+  *wid = w->a.width;
+  *hei = w->a.height;
+#endif
+}
+
 static void
 paint_all(Display *dpy, XserverRegion region, CompRect bounds) {
   win *w;
@@ -1417,6 +1433,13 @@ paint_all(Display *dpy, XserverRegion region, CompRect bounds) {
 #endif
 
   CompRect ignore_reg = {0};
+#if ! MONITOR_REPAINT
+  /* Direct paint: try the first solid window from the top once per frame.
+   * Skipped when the walk must refresh every window's paint_needed. */
+  Bool try_direct = !(ignore_region_is_dirty || clip_changed);
+  static XserverRegion direct_above, direct_rest;
+  Bool direct_above_used = False;
+#endif
   for (w = list; w; w = w->next) {
     // Don't do this here, otherwise we get artifacts after move.
     // if (w->need_configure){
@@ -1482,20 +1505,55 @@ paint_all(Display *dpy, XserverRegion region, CompRect bounds) {
       win_extents(dpy, w);
     }
 
+#if ! MONITOR_REPAINT
+    if (try_direct) {
+      if (!direct_above) {
+        direct_above = XFixesCreateRegion(dpy, 0, 0);
+        direct_rest = XFixesCreateRegion(dpy, 0, 0);
+      }
+      if (win_needs_second_pass(w) || !OPACITY_IS_OPAQUE(w->opacity)) {
+        /* Painted over the window below: it must stay out of the damage. */
+        if (direct_above_used) {
+          XFixesUnionRegion(dpy, direct_above, direct_above, w->extents);
+        } else {
+          XFixesCopyRegion(dpy, direct_above, w->extents);
+          direct_above_used = True;
+        }
+      } else {
+        /* One try: the damage left outside this window, plus the part under
+         * windows painted above it, must be empty. */
+        int n = 0;
+        XRectangle *rects;
+        try_direct = False;
+        XFixesSubtractRegion(dpy, direct_rest, region, w->border_size);
+        if (direct_above_used) {
+          XFixesIntersectRegion(dpy, direct_above, direct_above, region);
+          XFixesUnionRegion(dpy, direct_rest, direct_rest, direct_above);
+        }
+        rects = XFixesFetchRegion(dpy, direct_rest, &n);
+        if (rects) XFree(rects);
+        if (n == 0) {
+          /* Straight to the screen; root_buffer keeps old pixels here, but
+           * each frame repaints all of its damage there before copying. */
+          int x, y, wid, hei;
+          win_paint_rect(w, &x, &y, &wid, &hei);
+          XFixesSetPictureClipRegion(dpy, root_picture, 0, 0, region);
+          set_ignore(dpy, NextRequest(dpy));
+          XRenderComposite(
+            dpy, PictOpSrc, w->picture,
+            None, root_picture, 0, 0, 0, 0,
+            x, y, wid, hei);
+          if (print_stats) stats_direct_paints++;
+          return;
+        }
+      }
+    }
+#endif
+
     if (w->mode == WINDOW_SOLID && !HAS_FRAME_OPACITY(w)) {
       int x, y, wid, hei;
 
-#if HAS_NAME_WINDOW_PIXMAP
-      x = w->a.x;
-      y = w->a.y;
-      wid = w->a.width + w->a.border_width * 2;
-      hei = w->a.height + w->a.border_width * 2;
-#else
-      x = w->a.x + w->a.border_width;
-      y = w->a.y + w->a.border_width;
-      wid = w->a.width;
-      hei = w->a.height;
-#endif
+      win_paint_rect(w, &x, &y, &wid, &hei);
 
       /* Its whole rectangle (border included) misses the damage: the clip,
        * subtract and composite would change nothing. */
@@ -3027,7 +3085,7 @@ report_stats(void) {
   if (elapsed < 1000) return;
 
   fprintf(stderr,
-    "fastcompmgr stats: events=%llu damage=%llu paints=%llu vblanks=%llu vblank-paints=%llu first-paints=%llu timer-paints=%llu hidden-damage=%llu skipped-windows=%llu shadows=%llu submit-ms=%llu interval-ms=%lld\n",
+    "fastcompmgr stats: events=%llu damage=%llu paints=%llu vblanks=%llu vblank-paints=%llu first-paints=%llu timer-paints=%llu direct-paints=%llu hidden-damage=%llu skipped-windows=%llu shadows=%llu submit-ms=%llu interval-ms=%lld\n",
     (unsigned long long)stats_events,
     (unsigned long long)stats_damage_events,
     (unsigned long long)stats_paints,
@@ -3035,6 +3093,7 @@ report_stats(void) {
     (unsigned long long)stats_vblank_paints,
     (unsigned long long)stats_first_paints,
     (unsigned long long)stats_timer_paints,
+    (unsigned long long)stats_direct_paints,
     (unsigned long long)stats_hidden_damage,
     (unsigned long long)stats_skipped_windows,
     (unsigned long long)stats_shadow_windows,
@@ -3042,7 +3101,7 @@ report_stats(void) {
     (long long)elapsed);
   stats_events = stats_damage_events = stats_paints = 0;
   stats_vblanks = stats_vblank_paints = stats_first_paints = 0;
-  stats_timer_paints = 0;
+  stats_timer_paints = stats_direct_paints = 0;
   stats_hidden_damage = stats_skipped_windows = 0;
   stats_shadow_windows = stats_submit_ms = 0;
   stats_started_ms = now;

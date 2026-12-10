@@ -140,7 +140,8 @@ All options:
     Print one-line rendering statistics once per second to stderr.
     vblanks counts vblank events; vblank-paints, first-paints (first change
     after idle, painted at once) and timer-paints (fallback timer) add up to
-    paints.
+    paints. direct-paints counts paints whose damage lay in one opaque
+    window, drawn straight to the screen without the back buffer.
     hidden-damage counts damage from fully covered, hidden (minimized) or
     off-screen windows, which causes no paint. skipped-windows counts solid
     windows a paint left out because they lie outside its damage.
