@@ -2531,6 +2531,8 @@ damage_win(Display *dpy, XDamageNotifyEvent *de) {
      * before the next paint instead of once per application frame. */
     if (!w->damaged) {
       repair_win(dpy, w);
+      /* now painted: a candidate for the unredirect check */
+      if (w->damaged && unredir_fullscreen) g_unredir_check_needed = True;
     } else {
       w->damage_pending = true;
       g_damage_pending = True;
@@ -3604,7 +3606,10 @@ main(int argc, char **argv) {
 
       XNextEvent(dpy, &ev);
       if (print_stats) stats_events++;
-      if (unredir_fullscreen) g_unredir_check_needed = True;
+      /* A window's drawing does not change the unredirect decision; its
+       * first damage does (damage_win flags it). */
+      if (unredir_fullscreen && ev.type != damage_event + XDamageNotify)
+        g_unredir_check_needed = True;
 
       if (likely((ev.type & 0x7f) != KeymapNotify)) {
         discard_ignore(dpy, ev.xany.serial);
