@@ -96,6 +96,7 @@ typedef struct _win {
   unsigned long damage_sequence; /* sequence when damage was created */
   Bool destroyed;
   Bool paint_needed;
+  bool damage_pending; /* damage reported, subtracted by flush_damage before the paint */
   unsigned int left_width;
   unsigned int right_width;
   unsigned int top_width;

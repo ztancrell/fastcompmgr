@@ -91,6 +91,7 @@ int composite_opcode;
 static Bool unredir_fullscreen;
 static int g_unredir_count; /* windows unredirected right now */
 static Bool g_unredir_check_needed; /* an event may have changed the decision */
+static Bool g_damage_pending; /* some window has damage_pending set */
 static unredir_zone_spec g_unredir_zone_specs[UNREDIR_MAX_ZONES];
 static int g_unredir_nspecs;
 /* each zone spec resolved on each monitor */
@@ -2523,7 +2524,18 @@ damage_win(Display *dpy, XDamageNotifyEvent *de) {
 
   if (w->usable)
 #endif
-  repair_win(dpy, w);
+  {
+    /* The first damage paints the whole window at once. Later damage only
+     * marks the window: its report stays unsubtracted, so the server sends
+     * no more DamageNotify for it, and flush_damage subtracts it once just
+     * before the next paint instead of once per application frame. */
+    if (!w->damaged) {
+      repair_win(dpy, w);
+    } else {
+      w->damage_pending = true;
+      g_damage_pending = True;
+    }
+  }
 }
 
 static int
@@ -3124,6 +3136,21 @@ check_unredir(Display *dpy) {
   }
 }
 
+/* Subtract the damage damage_win marked, once per paint. A window unmapped
+ * since has nothing to paint; re-arm its report only. */
+static void
+flush_damage(Display *dpy) {
+  if (!g_damage_pending) return;
+  g_damage_pending = False;
+  for (win *w = list; w; w = w->next) {
+    if (!w->damage_pending) continue;
+    w->damage_pending = false;
+    if (w->destroyed || !w->damage) continue;
+    if (w->damaged) repair_win(dpy, w);
+    else unredir_rearm_damage(dpy, w);
+  }
+}
+
 static void
 check_paint(Display *dpy){
   if (fade_timeout() == 0) {
@@ -3133,13 +3160,17 @@ check_paint(Display *dpy){
   }
   check_unredir(dpy);
 
-  if (g_configure_needed || all_damage_is_dirty) {
+  if (g_configure_needed || all_damage_is_dirty || g_damage_pending) {
     int64_t now = get_time_in_milliseconds();
     if (now - g_last_paint_ms >= g_paint_interval_ms) {
       if (g_configure_needed) {
         g_configure_needed = False;
         run_configures(dpy);
       }
+      flush_damage(dpy);
+      /* Only hidden damage: pace its re-arm like a paint, or a hidden
+       * animating window would be re-armed once per frame. */
+      if (!all_damage_is_dirty) g_last_paint_ms = now;
       do_paint(dpy);
     }
   }
@@ -3149,7 +3180,7 @@ static int
 paint_timeout(void) {
   int timeout = fade_timeout();
 
-  if (g_configure_needed || all_damage_is_dirty) {
+  if (g_configure_needed || all_damage_is_dirty || g_damage_pending) {
     int64_t remaining = g_paint_interval_ms
       - (get_time_in_milliseconds() - g_last_paint_ms);
     int paint_wait = remaining <= 0 ? 0
