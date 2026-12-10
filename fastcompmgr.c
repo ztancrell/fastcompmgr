@@ -163,6 +163,11 @@ set_paint_ignore_region_dirty(void);
 
 static XserverRegion
 win_extents(Display *dpy, win *w);
+static bool shadow_should_render(shadowtype t);
+static double
+win_shadow_opacity(const win *w);
+static int
+shadow_level(double opacity);
 static void
 invalidate_shadow(Display *dpy, win *w);
 static void
@@ -370,7 +375,14 @@ run_fades(Display *dpy) {
 
     determine_mode(dpy, w);
 
-    invalidate_shadow(dpy, w);
+    /* Rebuild the shadow (a CPU blur for a small window) only when its
+     * opacity step changes, and on the last step so it ends exact; a window
+     * without a shadow needs none. determine_mode damaged the extents. */
+    if (w->shadow_type == SHADOW_UNKNOWN || need_dequeue
+        || (shadow_should_render(w->shadow_type)
+            && (!(w->shadow_9patch || w->shadow)
+                || shadow_level(win_shadow_opacity(w)) != w->shadow_opacity_int)))
+      invalidate_shadow(dpy, w);
 
     /* Must do this last as it might
        destroy f->w in callbacks */
@@ -1024,6 +1036,28 @@ win_needs_second_pass(const win *w) {
       || w->mode != WINDOW_SOLID || HAS_FRAME_OPACITY(w);
 }
 
+/* The shadow's opacity, from the window's mode, opacity and frame opacity. */
+static double
+win_shadow_opacity(const win *w) {
+  double opacity = shadow_opacity;
+  if (w->mode != WINDOW_SOLID) {
+    opacity = opacity * ((double)w->opacity) / ((double)OPAQUE);
+  }
+  if (HAS_FRAME_OPACITY(w)) {
+    opacity = opacity * frame_opacity;
+  }
+  return opacity;
+}
+
+/* The shadow opacity step (0..25) a built shadow is kept at. */
+static int
+shadow_level(double opacity) {
+  int op = (int)(opacity * 25);
+  if (op < 0) op = 0;
+  if (op > 25) op = 25;
+  return op;
+}
+
 static XserverRegion
 win_extents(Display *dpy, win *w) {
   XRectangle r;
@@ -1043,13 +1077,7 @@ win_extents(Display *dpy, win *w) {
     int win_w = w->a.width + w->a.border_width * 2;
     int win_h = w->a.height + w->a.border_width * 2;
 
-    double opacity = shadow_opacity;
-    if (w->mode != WINDOW_SOLID) {
-      opacity = opacity * ((double)w->opacity) / ((double)OPAQUE);
-    }
-    if (HAS_FRAME_OPACITY(w)) {
-      opacity = opacity * frame_opacity;
-    }
+    double opacity = win_shadow_opacity(w);
 
     w->shadow_dx = shadow_offset_x;
     w->shadow_dy = shadow_offset_y;
@@ -1060,9 +1088,7 @@ win_extents(Display *dpy, win *w) {
     // SHADOW_NOCENTER's cleared center is applied as a paint-time clip instead.
     // Windows too small to tile keep the per-window path.
     if (w->shadow_type != SHADOW_UNKNOWN && gsize > 0 && win_w > gsize && win_h > gsize) {
-      int op = (int)(opacity * 25);
-      if (op < 0) op = 0;
-      if (op > 25) op = 25;
+      int op = shadow_level(opacity);
       ensure_shadow_tiles(dpy, op);
       if (w->shadow) {
         XRenderFreePicture(dpy, w->shadow);
@@ -1078,6 +1104,7 @@ win_extents(Display *dpy, win *w) {
         w->shadow = shadow_picture(
           dpy, opacity, w->shadow_type,
           win_w, win_h, &w->shadow_width, &w->shadow_height);
+        w->shadow_opacity_int = op;
       }
     } else {
       w->shadow_9patch = False;
@@ -1086,6 +1113,7 @@ win_extents(Display *dpy, win *w) {
           dpy, opacity, w->shadow_type,
           win_w, win_h,
           &w->shadow_width, &w->shadow_height);
+        w->shadow_opacity_int = shadow_level(opacity);
       }
     }
 
