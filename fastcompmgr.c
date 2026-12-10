@@ -1611,11 +1611,19 @@ add_damage_if_hidden_changed(Window window, bool is_reparent_event) {
     return;
   }
   w->hidden_type = hidden_type;
-  if(w->extents){
-    add_damage(dpy, w->extents);
-  }
+  /* repair_win may have skipped a hidden window's first damage, so it may
+   * have no extents yet */
+  add_damage(dpy, w->extents ? w->extents : win_extents(dpy, w));
   clip_changed = True;
   set_paint_ignore_region_dirty();
+}
+
+static bool
+win_outside_root(const win *w) {
+  int wid = w->a.width + w->a.border_width * 2;
+  int hei = w->a.height + w->a.border_width * 2;
+  return w->a.x >= root_width || w->a.y >= root_height
+    || w->a.x + wid <= 0 || w->a.y + hei <= 0;
 }
 
 static void
@@ -1634,6 +1642,17 @@ repair_win(Display *dpy, win *w) {
   }
   if (unlikely(w->unredir_parked)) {
     unredir_unpark_win(dpy, w);
+    return;
+  }
+
+  /* Hidden (_NET_WM_STATE_HIDDEN) or entirely off the root window: nothing
+   * to paint. Re-arm the report only; add_damage_if_hidden_changed or
+   * do_configure_win damages its full extents once it may show again. */
+  if (unlikely(w->hidden_type == HIDDEN_YES || win_outside_root(w))) {
+    set_ignore(dpy, NextRequest(dpy));
+    XDamageSubtract(dpy, w->damage, None, None);
+    w->damaged = 1;
+    if (print_stats) stats_hidden_damage++;
     return;
   }
 
