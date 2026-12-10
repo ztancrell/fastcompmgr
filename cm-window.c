@@ -79,7 +79,7 @@ win* find_win(Window id) {
 }
 
 
-win* find_win_any_parent(Window w) {
+static win* find_win_ancestor(Window w) {
   Window root, parent;
   Window *children;
   win* res = NULL;
@@ -97,7 +97,23 @@ win* find_win_any_parent(Window w) {
   if(parent == root){
       return NULL;
   }
-  return find_win_any_parent(parent);
+  return find_win_ancestor(parent);
+}
+
+
+/* Property events come from client windows (win_register_client_events), so
+ * look up the frame through its cached client_win first; only an unknown
+ * client costs the XQueryTree walk, and then fills the cache.
+ * invalidate_client_cache clears it on reparent and destroy. */
+win* find_win_any_parent(Window w) {
+  win* res;
+  for (res = list; res; res = res->next) {
+    if ((res->id == w || res->client_win == w) && !res->destroyed)
+      return res;
+  }
+  res = find_win_ancestor(w);
+  if (res && !res->client_win) res->client_win = w;
+  return res;
 }
 
 

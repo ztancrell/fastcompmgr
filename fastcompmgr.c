@@ -3607,8 +3607,10 @@ main(int argc, char **argv) {
       XNextEvent(dpy, &ev);
       if (print_stats) stats_events++;
       /* A window's drawing does not change the unredirect decision; its
-       * first damage does (damage_win flags it). */
-      if (unredir_fullscreen && ev.type != damage_event + XDamageNotify)
+       * first damage does (damage_win flags it), and so do only some
+       * properties (the PropertyNotify case flags those). */
+      if (unredir_fullscreen && ev.type != damage_event + XDamageNotify
+          && ev.type != PropertyNotify)
         g_unredir_check_needed = True;
 
       if (likely((ev.type & 0x7f) != KeymapNotify)) {
@@ -3734,6 +3736,14 @@ main(int argc, char **argv) {
           }
           break;
         case PropertyNotify:
+          /* the properties win_to_unredir and win_unredir_candidate read */
+          if (unredir_fullscreen
+              && (ev.xproperty.atom == atom_opacity
+                  || ev.xproperty.atom == atom_net_wm_state
+                  || ev.xproperty.atom == atom_net_frame_extents
+                  || ev.xproperty.atom == atom_gtk_frame_extents
+                  || ev.xproperty.atom == atom_net_wm_bypass_compositor))
+            g_unredir_check_needed = True;
           if (ev.xproperty.window == root) {
             for (p = 0; root_background_props[p]; p++) {
               if (ev.xproperty.atom ==
