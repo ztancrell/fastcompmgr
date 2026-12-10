@@ -15,6 +15,27 @@ static int failures;
     } while (0)
 
 static void
+test_covers(void)
+{
+    const unredir_win game = { 0, 0, 1920, 1080, true, 0 };
+    const unredir_win browser = { 100, 50, 1200, 800, true, 0 };
+    const unredir_win same = { 0, 0, 1920, 1080, false, 0 };
+
+    /* a window under the game, inside it or the same size, is hidden */
+    CHECK(unredir_win_covers(&game, &browser));
+    CHECK(unredir_win_covers(&game, &same));
+    /* one pixel past any edge, or on the other monitor, is not */
+    const unredir_win right = { 1000, 50, 921, 800, true, 0 };
+    const unredir_win left = { -1, 0, 100, 100, true, 0 };
+    const unredir_win other = { 1920, 0, 1920, 1080, true, 0 };
+    CHECK(!unredir_win_covers(&game, &right));
+    CHECK(!unredir_win_covers(&game, &left));
+    CHECK(!unredir_win_covers(&game, &other));
+    /* a smaller cover never hides a larger window */
+    CHECK(!unredir_win_covers(&browser, &game));
+}
+
+static void
 test_decision(void)
 {
     const unredir_zone mon = { 0, 0, 1920, 1080 };
@@ -197,6 +218,7 @@ int
 main(void)
 {
     test_decision();
+    test_covers();
     test_hysteresis();
     test_allow_zone();
     test_per_monitor();

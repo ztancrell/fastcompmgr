@@ -79,6 +79,10 @@ bool unredir_walk_window(unredir_walk *walk, const unredir_win *w,
 int unredir_covered_monitor(const unredir_win *w,
                             const unredir_zone *monitors, int nmonitors);
 
+/* Does window c lie over all of window w? c stacked above w, unredirected,
+ * hides w completely, so w's drawing never reaches the screen. */
+bool unredir_win_covers(const unredir_win *c, const unredir_win *w);
+
 /* May window p, stacked above the unredirected window g, be unredirected
  * along with it? True when p is solid, lies entirely inside one of the zones
  * (those of g's monitor) and overlaps g. */

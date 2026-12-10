@@ -167,6 +167,10 @@ static void
 update_unredir_layout(void);
 static void
 unredir_drop_win(Display *dpy, win *w, Bool exists);
+static bool
+win_unredir_covered(win *w);
+static void
+unredir_unpark_win(Display *dpy, win *w);
 
 int shadow_radius = 12;
 int shadow_offset_x = -15;
@@ -1620,6 +1624,16 @@ repair_win(Display *dpy, win *w) {
    * so XDamageReportNonEmpty sends no more events for it until
    * unredir_rearm_damage subtracts it on redirect. */
   if (unlikely(w->unredir.unredirected || w->unredir_companion)) return;
+  /* Hidden under one: the same, so its drawing wakes no paint;
+   * unredir_unpark_win repaints it once it may show again. */
+  if (unlikely(g_unredir_count) && win_unredir_covered(w)) {
+    w->unredir_parked = true;
+    return;
+  }
+  if (unlikely(w->unredir_parked)) {
+    unredir_unpark_win(dpy, w);
+    return;
+  }
 
   if (!w->damaged) {
     /* The first DamageNotify after a map/unmap represents a new window
@@ -1900,6 +1914,8 @@ unmap_win(Display *dpy, Window id, Bool fade) {
   XSelectInput(dpy, w->id, 0);
 
   w->a.map_state = IsUnmapped;
+  /* its next map must report damage again */
+  if (w->unredir_parked) unredir_unpark_win(dpy, w);
   set_paint_ignore_region_dirty();
 
 
@@ -2878,12 +2894,18 @@ win_unredir_candidate(win *w) {
     && w->hidden_type != HIDDEN_YES;
 }
 
+/* A ConfigureNotify waits for the next paint (run_configures applies it);
+ * decide on its geometry without applying it early. */
 static unredir_win
 win_to_unredir(win *w) {
+  const XConfigureEvent *ce = &w->queue_configure;
+  bool pending = w->need_configure;
+  int bw = pending ? ce->border_width : w->a.border_width;
+
   return (unredir_win){
-    w->a.x, w->a.y,
-    w->a.width + w->a.border_width * 2,
-    w->a.height + w->a.border_width * 2,
+    pending ? ce->x : w->a.x, pending ? ce->y : w->a.y,
+    (pending ? ce->width : w->a.width) + bw * 2,
+    (pending ? ce->height : w->a.height) + bw * 2,
     w->mode == WINDOW_SOLID && w->opacity == OPAQUE && !HAS_FRAME_OPACITY(w),
     w->bypass_compositor };
 }
@@ -2957,6 +2979,50 @@ unredir_drop_win(Display *dpy, win *w, Bool exists) {
     fprintf(stderr, "fastcompmgr: dropped unredirected window 0x%lx\n", w->id);
 }
 
+/* Does an unredirected window stacked above w hide all of it?
+ * lean: only the game (not allow-zone companions) counts as a cover, and its
+ * bounding rectangle is used; a shaped game would hide less. */
+static bool
+win_unredir_covered(win *w) {
+  unredir_win uw;
+
+  if (!g_unredir_count || w->a.map_state != IsViewable || w->destroyed)
+    return false;
+  uw = win_to_unredir(w);
+  for (win *p = list; p != w; p = p->next) {
+    unredir_win pw;
+
+    if (!p) return false;
+    if (!p->unredir.unredirected || p->destroyed
+        || p->a.map_state != IsViewable) continue;
+    pw = win_to_unredir(p);
+    if (unredir_win_covers(&pw, &uw)) return true;
+  }
+  return false;
+}
+
+/* repair_win left the damage of a window hidden under an unredirected one
+ * unsubtracted; subtract it so it reports again, and repaint all of it. */
+static void
+unredir_unpark_win(Display *dpy, win *w) {
+  w->unredir_parked = false;
+  unredir_rearm_damage(dpy, w);
+  if (w->a.map_state == IsViewable && !w->destroyed) {
+    add_damage(dpy, win_extents(dpy, w));
+    w->damaged = 1;
+  }
+}
+
+/* Is a delayed redirect due now? */
+static bool
+unredir_redirect_due(int64_t now) {
+  if (!g_unredir_count) return false;
+  for (win *w = list; w; w = w->next) {
+    if (unredir_timeout(&w->unredir, now) == 0) return true;
+  }
+  return false;
+}
+
 /* --unredir-fullscreen: per monitor, find the top painted window and
  * unredirect it alone if it covers that monitor opaquely (or asks to bypass
  * the compositor); redirect windows whose condition stayed false 1 s. */
@@ -2967,13 +3033,11 @@ check_unredir(Display *dpy) {
   win *w;
 
   if (!unredir_fullscreen) return;
-  g_unredir_check_needed = False;
-  /* The decision needs current geometry. */
-  if (g_configure_needed) {
-    g_configure_needed = False;
-    run_configures(dpy);
-  }
   now = get_time_in_milliseconds();
+  /* Only events change the decision; win_to_unredir reads pending
+   * geometry, so the configures still wait for the paint throttle. */
+  if (!g_unredir_check_needed && !unredir_redirect_due(now)) return;
+  g_unredir_check_needed = False;
   for (w = list; w; w = w->next) {
     bool want = false;
     int delay = UNREDIR_DELAY_MS;
@@ -3037,11 +3101,22 @@ check_unredir(Display *dpy) {
       w->unredir_companion = false;
     }
   }
+
+  /* A cover was redirected, unmapped, moved or restacked: repaint what it
+   * hid. */
+  for (w = list; w; w = w->next) {
+    if (w->unredir_parked && !win_unredir_covered(w))
+      unredir_unpark_win(dpy, w);
+  }
 }
 
 static void
 check_paint(Display *dpy){
-  if (fade_timeout() == 0) run_fades(dpy);
+  if (fade_timeout() == 0) {
+    run_fades(dpy);
+    /* a finished fade can make a window opaque */
+    g_unredir_check_needed = True;
+  }
   check_unredir(dpy);
 
   if (g_configure_needed || all_damage_is_dirty) {

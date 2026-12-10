@@ -71,6 +71,13 @@ unredir_walk_window(unredir_walk *walk, const unredir_win *w,
   return want;
 }
 
+bool
+unredir_win_covers(const unredir_win *c, const unredir_win *w) {
+  return c->x <= w->x && c->y <= w->y
+    && (int64_t)c->x + c->width >= (int64_t)w->x + w->width
+    && (int64_t)c->y + c->height >= (int64_t)w->y + w->height;
+}
+
 int
 unredir_covered_monitor(const unredir_win *w,
                         const unredir_zone *monitors, int nmonitors) {
