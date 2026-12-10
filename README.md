@@ -132,6 +132,8 @@ All options:
     Override display refresh rate in Hz (0 = autodetect via XRandR, default).
    --print-stats
     Print one-line rendering statistics once per second to stderr.
+    hidden-damage counts damage from fully covered windows, which causes no
+    paint.
    --unredir-fullscreen
     Unredirect a window while it is the topmost window on a monitor and is
     opaque and covers that monitor, or covers it and sets

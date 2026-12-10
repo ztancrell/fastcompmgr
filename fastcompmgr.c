@@ -102,6 +102,7 @@ static int g_randr_event = -1; /* RandR event base, set only with --unredir-full
 static Bool g_paint_ignore_region_is_dirty = True;
 static uint64_t stats_events, stats_damage_events, stats_paints;
 static uint64_t stats_shadow_windows, stats_submit_ms;
+static uint64_t stats_hidden_damage;
 static int64_t stats_started_ms;
 
 Atom win_type[NUM_WINTYPES];
@@ -1651,6 +1652,17 @@ repair_win(Display *dpy, win *w) {
       w->a.y + w->a.border_width);
   }
 
+  /* Fully occluded at the last paint, and nothing has changed the stacking or
+   * geometry since: the damage would paint nothing. The subtract above re-arms
+   * the damage report. Whatever later reveals the window (configure, unmap,
+   * shape, opacity) damages the occluder's old extents, which contain this
+   * window, so it repaints in full from its current pixmap. */
+  if (!w->paint_needed && w->damaged
+      && !clip_changed && !g_paint_ignore_region_is_dirty) {
+    if (print_stats) stats_hidden_damage++;
+    return;
+  }
+
   add_damage(dpy, parts);
   w->damaged = 1;
 }
@@ -2844,14 +2856,16 @@ report_stats(void) {
   if (elapsed < 1000) return;
 
   fprintf(stderr,
-    "fastcompmgr stats: events=%llu damage=%llu paints=%llu shadows=%llu submit-ms=%llu interval-ms=%lld\n",
+    "fastcompmgr stats: events=%llu damage=%llu paints=%llu hidden-damage=%llu shadows=%llu submit-ms=%llu interval-ms=%lld\n",
     (unsigned long long)stats_events,
     (unsigned long long)stats_damage_events,
     (unsigned long long)stats_paints,
+    (unsigned long long)stats_hidden_damage,
     (unsigned long long)stats_shadow_windows,
     (unsigned long long)stats_submit_ms,
     (long long)elapsed);
   stats_events = stats_damage_events = stats_paints = 0;
+  stats_hidden_damage = 0;
   stats_shadow_windows = stats_submit_ms = 0;
   stats_started_ms = now;
 }
