@@ -145,11 +145,18 @@ test_allow_zone(void)
     /* solid and fully inside */
     CHECK(unredir_zone_skips(true, &z, 1, 1300, 40, 620, 360));
     CHECK(unredir_zone_skips(true, &z, 1, 1500, 100, 300, 200));
-    /* one pixel outside, on each edge */
+    /* one pixel outside, on the left, top and right edges */
     CHECK(!unredir_zone_skips(true, &z, 1, 1299, 40, 300, 200));
     CHECK(!unredir_zone_skips(true, &z, 1, 1300, 39, 300, 200));
     CHECK(!unredir_zone_skips(true, &z, 1, 1621, 40, 300, 200));
-    CHECK(!unredir_zone_skips(true, &z, 1, 1300, 201, 300, 200));
+    /* taller than the zone, starting in it: counts (a growing stack) */
+    CHECK(unredir_zone_skips(true, &z, 1, 1300, 201, 300, 200));
+    CHECK(unredir_zone_skips(true, &z, 1, 1300, 40, 620, 900));
+    CHECK(unredir_zone_skips(true, &z, 1, 1300, 399, 620, 2000000000));
+    /* wider than the zone: does not */
+    CHECK(!unredir_zone_skips(true, &z, 1, 1300, 40, 621, 100));
+    /* starts below the zone: does not */
+    CHECK(!unredir_zone_skips(true, &z, 1, 1300, 400, 300, 200));
     /* see-through window inside still counts */
     CHECK(!unredir_zone_skips(false, &z, 1, 1500, 100, 300, 200));
     /* no zones */
@@ -181,6 +188,23 @@ test_companion(void)
 }
 
 static void
+test_counts_solid(void)
+{
+    /* mode_solid, mode_argb, opaque, frame_opacity, allow_argb */
+    CHECK(unredir_counts_solid(true, false, true, false, false));
+    CHECK(!unredir_counts_solid(true, false, false, false, false));
+    CHECK(!unredir_counts_solid(true, false, true, true, false));
+    /* an opaque ARGB window counts only with --unredir-allow-argb */
+    CHECK(!unredir_counts_solid(false, true, true, false, false));
+    CHECK(unredir_counts_solid(false, true, true, false, true));
+    /* ... and never below full window opacity or with frame opacity */
+    CHECK(!unredir_counts_solid(false, true, false, false, true));
+    CHECK(!unredir_counts_solid(false, true, true, true, true));
+    /* a translucent non-ARGB window never counts */
+    CHECK(!unredir_counts_solid(false, false, false, false, true));
+}
+
+static void
 test_immediate_redirect(void)
 {
     const unredir_zone_spec spec = { 0, 40, 620, 360, true, false };
@@ -204,6 +228,15 @@ test_immediate_redirect(void)
     /* a solid popup in the zone is a companion, not a blocker */
     CHECK(!unredir_blocks(&popup, &game, &two_mons[1], &zone, 1));
     CHECK(unredir_companion_qualifies(&popup, &game, &zone, 1));
+    /* a tall stack starting in the zone is a companion; a wide one blocks */
+    {
+        const unredir_win tall = { 3400, 100, 300, 800, true, 0 };
+        const unredir_win wide = { 3200, 100, 640, 200, true, 0 };
+        CHECK(!unredir_blocks(&tall, &game, &two_mons[1], &zone, 1));
+        CHECK(unredir_companion_qualifies(&tall, &game, &zone, 1));
+        CHECK(unredir_blocks(&wide, &game, &two_mons[1], &zone, 1));
+        CHECK(!unredir_companion_qualifies(&wide, &game, &zone, 1));
+    }
     /* a window on the other monitor does not block */
     CHECK(!unredir_blocks(&other_mon, &game, &two_mons[1], &zone, 1));
     /* geometry change: no longer covers its monitor, so the 1 s delay holds */
@@ -223,6 +256,7 @@ main(void)
     test_allow_zone();
     test_per_monitor();
     test_companion();
+    test_counts_solid();
     test_immediate_redirect();
     if (failures) {
         fprintf(stderr, "%d unredir check(s) failed\n", failures);

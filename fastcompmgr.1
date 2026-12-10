@@ -4,7 +4,7 @@
 fastcompmgr \- a _fast_ compositor for X11
 .SH SYNOPSIS
 .nf
-.B fastcompmgr [\-d display] [\-r radius] [\-o opacity] [\-l left-offset] [\-t top-offset] [\-m opacity] [\-i opacity] [\-e opacity] [\-I step] [\-O step] [\-D milliseconds] [\-cCfFS] [\-\-shadow-red value] [\-\-shadow-green value] [\-\-shadow-blue value] [\-\-refresh-rate Hz] [\-\-print-stats] [\-\-unredir-fullscreen] [\-\-unredir-allow-zone geometry]
+.B fastcompmgr [\-d display] [\-r radius] [\-o opacity] [\-l left-offset] [\-t top-offset] [\-m opacity] [\-i opacity] [\-e opacity] [\-I step] [\-O step] [\-D milliseconds] [\-cCfFS] [\-\-shadow-red value] [\-\-shadow-green value] [\-\-shadow-blue value] [\-\-refresh-rate Hz] [\-\-print-stats] [\-\-unredir-fullscreen] [\-\-unredir-allow-zone geometry] [\-\-unredir-allow-argb]
 .fi
 .SH DESCRIPTION
 .B fastcompmgr
@@ -107,12 +107,25 @@ false for one second. Off by default.
 .BI \-\-unredir-allow-zone\ geometry
 With
 .BR \-\-unredir-fullscreen ,
-a solid (opaque, non-ARGB) window that lies entirely inside this X geometry
-(WxH+X+Y) does not count as the topmost window on its monitor, so it does not
-end unredirection. The zone applies to each monitor; a negative offset anchors
+a solid (opaque, non-ARGB) window that starts inside this X geometry
+(WxH+X+Y) and fits its width does not count as the topmost window on its
+monitor, so it does not end unredirection. Its height is unlimited: the zone's
+height only bounds where the window starts, so a dunst stack that grows
+downward still counts. The zone applies to each monitor; a negative offset anchors
 it to the monitor's right or bottom edge: 620x360\-0+40 is a top-right box on
 every monitor, for dunst notifications. Can be given up to 8 times. Ignored,
 with a warning, without
+.BR \-\-unredir-fullscreen .
+.TP
+.B \-\-unredir-allow-argb
+With
+.BR \-\-unredir-fullscreen ,
+a 32-bit ARGB window counts as solid when its window opacity is full (no
+_NET_WM_WINDOW_OPACITY below opaque, no frame opacity), for the topmost window
+and the allow zones alike. dunst always draws its popups in an ARGB window,
+even with transparency=0, so without this every notification composites the
+game again. A window that really is transparent then shows black where it is
+transparent. Ignored, with a warning, without
 .BR \-\-unredir-fullscreen .
 .SH BUGS
 Bugs may be reported to https://github.com/ztancrell/fastcompmgr

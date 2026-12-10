@@ -150,13 +150,23 @@ All options:
     sets _NET_WM_BYPASS_COMPOSITOR=2) composites it again once the condition
     has been false for 1 s. Off by default.
    --unredir-allow-zone WxH+X+Y
-    With --unredir-fullscreen, a solid (opaque, non-ARGB) window that lies
-    entirely inside this X geometry does not count as the topmost window on
-    its monitor, so it does not end unredirection. The zone applies to each
+    With --unredir-fullscreen, a solid (opaque, non-ARGB) window that starts
+    inside this X geometry and fits its width does not count as the topmost
+    window on its monitor, so it does not end unredirection. Its height is
+    unlimited: the zone's height only bounds where the window starts, so a
+    dunst stack that grows downward still counts. The zone applies to each
     monitor; a negative offset anchors it to the monitor's right or bottom
     edge: 620x360-0+40 is a top-right box on every monitor, for dunst
     notifications. Can be given up to 8 times. Ignored, with a warning,
     without --unredir-fullscreen.
+   --unredir-allow-argb
+    With --unredir-fullscreen, a 32-bit ARGB window counts as solid when its
+    window opacity is full (no _NET_WM_WINDOW_OPACITY below opaque, no frame
+    opacity), for the topmost window and the allow zones alike. dunst always
+    draws its popups in an ARGB window, even with transparency=0, so without
+    this every notification composites the game again. A window that really
+    is transparent then shows black where it is transparent. Ignored, with a
+    warning, without --unredir-fullscreen.
 
 ~~~
 

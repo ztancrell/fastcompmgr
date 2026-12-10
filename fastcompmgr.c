@@ -93,6 +93,7 @@ Bool has_shape;
 Bool print_stats;
 int composite_opcode;
 static Bool unredir_fullscreen;
+static Bool unredir_allow_argb;
 static int g_unredir_count; /* windows unredirected right now */
 static Bool g_unredir_check_needed; /* an event may have changed the decision */
 static Bool g_damage_pending; /* some window has damage_pending set */
@@ -2898,10 +2899,15 @@ usage(char *program, int exitcode) {
     compositing with it; any other window above it that overlaps it brings it
     back at once. Other changes composite it again 1 s after they happen.
     --unredir-allow-zone WxH+X+Y
-    With --unredir-fullscreen, look past solid windows that lie entirely inside
-    this X geometry on their monitor (a negative offset anchors to the
-    monitor's right or bottom edge), e.g. 620x360-0+40 for top-right dunst
-    notifications. Up to 8 times.
+    With --unredir-fullscreen, look past solid windows that start inside this
+    X geometry on their monitor and fit its width; the zone's height only
+    bounds where a window starts, so a growing notification stack still
+    counts (a negative offset anchors to the monitor's right or bottom edge),
+    e.g. 620x360-0+40 for top-right dunst notifications. Up to 8 times.
+    --unredir-allow-argb
+    With --unredir-fullscreen, count a fully opaque 32-bit ARGB window as
+    solid, e.g. dunst popups, which are always ARGB. A window that really is
+    transparent then shows black where it is transparent.
     )SOMERANDOMTEXT"
   );
   fprintf(stderr, "\n");
@@ -3065,7 +3071,9 @@ win_to_unredir(win *w) {
     pending ? ce->x : w->a.x, pending ? ce->y : w->a.y,
     (pending ? ce->width : w->a.width) + bw * 2,
     (pending ? ce->height : w->a.height) + bw * 2,
-    w->mode == WINDOW_SOLID && w->opacity == OPAQUE && !HAS_FRAME_OPACITY(w),
+    unredir_counts_solid(w->mode == WINDOW_SOLID, w->mode == WINDOW_ARGB,
+                         w->opacity == OPAQUE, HAS_FRAME_OPACITY(w),
+                         unredir_allow_argb),
     w->bypass_compositor };
 }
 
@@ -3371,6 +3379,7 @@ main(int argc, char **argv) {
     { "print-stats", no_argument, NULL, 0 },
     { "unredir-fullscreen", no_argument, NULL, 0 },
     { "unredir-allow-zone", required_argument, NULL, 0 },
+    { "unredir-allow-argb", no_argument, NULL, 0 },
     { 0, 0, 0, 0 },
   };
 
@@ -3437,6 +3446,7 @@ main(int argc, char **argv) {
               (zflags & XNegative) != 0, (zflags & YNegative) != 0 };
             break;
           }
+          case 8: unredir_allow_argb = True; break;
           default:
             fprintf(stderr, "Bug, unhandeled longopt_idx %d\n", longopt_idx);
             exit(2);
@@ -3532,6 +3542,12 @@ main(int argc, char **argv) {
     fprintf(stderr, "Warning: --unredir-allow-zone has no effect "
       "without --unredir-fullscreen.\n");
     g_unredir_nspecs = 0;
+  }
+
+  if (unredir_allow_argb && !unredir_fullscreen) {
+    fprintf(stderr, "Warning: --unredir-allow-argb has no effect "
+      "without --unredir-fullscreen.\n");
+    unredir_allow_argb = False;
   }
 
   if (no_dock_shadow) {

@@ -31,6 +31,13 @@ unredir_zone_resolve(const unredir_zone_spec *spec,
 }
 
 bool
+unredir_counts_solid(bool mode_solid, bool mode_argb, bool opaque,
+                     bool frame_opacity, bool allow_argb) {
+  if (!opaque || frame_opacity) return false;
+  return mode_solid || (allow_argb && mode_argb);
+}
+
+bool
 unredir_zone_skips(bool solid, const unredir_zone *zones, int nzones,
                    int x, int y, int width, int height) {
   int i;
@@ -38,9 +45,11 @@ unredir_zone_skips(bool solid, const unredir_zone *zones, int nzones,
   if (!solid) return false;
   for (i = 0; i < nzones; i++) {
     const unredir_zone *z = &zones[i];
+    /* starts in the zone and fits its width; the height is unlimited, so a
+     * notification stack that grows downward still counts */
     if (x >= z->x && y >= z->y
-        && (int64_t)x + width <= (int64_t)z->x + z->width
-        && (int64_t)y + height <= (int64_t)z->y + z->height) return true;
+        && (int64_t)y < (int64_t)z->y + z->height
+        && (int64_t)x + width <= (int64_t)z->x + z->width) return true;
   }
   return false;
 }

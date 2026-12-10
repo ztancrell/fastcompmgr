@@ -46,7 +46,7 @@ typedef struct {
  * are its outer geometry (border included). */
 typedef struct {
   int x, y, width, height;
-  bool solid; /* opaque, not ARGB, no frame opacity */
+  bool solid; /* see unredir_counts_solid */
   int bypass; /* _NET_WM_BYPASS_COMPOSITOR */
 } unredir_win;
 
@@ -58,8 +58,15 @@ typedef struct {
 unredir_zone unredir_zone_resolve(const unredir_zone_spec *spec,
                                   const unredir_zone *monitor);
 
+/* Does a window count as solid for the unredirect decision? It must be
+ * fully opaque with no frame opacity, and either have no alpha channel or,
+ * with allow_argb (--unredir-allow-argb), be a 32-bit ARGB window. */
+bool unredir_counts_solid(bool mode_solid, bool mode_argb, bool opaque,
+                          bool frame_opacity, bool allow_argb);
+
 /* Should the unredirect check look past this window? True when it is solid
- * and lies entirely inside one of the zones. */
+ * and lies in one of the zones: it starts inside the zone and fits the
+ * zone's width; its height is unlimited. */
 bool unredir_zone_skips(bool solid, const unredir_zone *zones, int nzones,
                         int x, int y, int width, int height);
 
@@ -84,14 +91,14 @@ int unredir_covered_monitor(const unredir_win *w,
 bool unredir_win_covers(const unredir_win *c, const unredir_win *w);
 
 /* May window p, stacked above the unredirected window g, be unredirected
- * along with it? True when p is solid, lies entirely inside one of the zones
- * (those of g's monitor) and overlaps g. */
+ * along with it? True when p is solid, lies in one of the zones
+ * (those of g's monitor, as unredir_zone_skips tests) and overlaps g. */
 bool unredir_companion_qualifies(const unredir_win *p, const unredir_win *g,
                                  const unredir_zone *zones, int nzones);
 
 /* Does window p, stacked above the unredirected window g, keep g from being
  * shown correctly? True when p lies on g's monitor, overlaps g and cannot be
- * unredirected with it (not solid, or outside every zone of that monitor);
+ * unredirected with it (not solid, or in no zone of that monitor);
  * g must then be composited again at once. */
 bool unredir_blocks(const unredir_win *p, const unredir_win *g,
                     const unredir_zone *monitor,
