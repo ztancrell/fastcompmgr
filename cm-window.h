@@ -96,6 +96,7 @@ typedef struct _win {
   unsigned long damage_sequence; /* sequence when damage was created */
   Bool destroyed;
   Bool paint_needed;
+  XRectangle extents_rect; /* the rectangle win_extents last set extents to */
   bool damage_pending; /* damage reported, subtracted by flush_damage before the paint */
   unsigned int left_width;
   unsigned int right_width;

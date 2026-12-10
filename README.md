@@ -133,7 +133,8 @@ All options:
    --print-stats
     Print one-line rendering statistics once per second to stderr.
     hidden-damage counts damage from fully covered, hidden (minimized) or
-    off-screen windows, which causes no paint.
+    off-screen windows, which causes no paint. skipped-windows counts solid
+    windows a paint left out because they lie outside its damage.
    --unredir-fullscreen
     Unredirect a window while it is the topmost window on a monitor and is
     opaque and covers that monitor, or covers it and sets

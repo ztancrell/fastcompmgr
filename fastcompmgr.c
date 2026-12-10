@@ -70,6 +70,10 @@ Picture black_picture;
 Picture cshadow_picture;
 Picture root_tile;
 XserverRegion all_damage;
+/* Bounding box of all_damage, client side, so paint_all can skip windows
+ * that miss it without a round trip; DAMAGE_BOUNDS_ALL when not known. */
+#define DAMAGE_BOUNDS_ALL ((CompRect){ INT_MIN / 2, INT_MIN / 2, INT_MAX / 2, INT_MAX / 2, 0, 0 })
+static CompRect g_damage_bounds;
 XserverRegion g_xregion_tmp;
 XserverRegion screen_damage;
 int g_paint_interval_ms;
@@ -103,7 +107,7 @@ static int g_randr_event = -1; /* RandR event base, set only with --unredir-full
 static Bool g_paint_ignore_region_is_dirty = True;
 static uint64_t stats_events, stats_damage_events, stats_paints;
 static uint64_t stats_shadow_windows, stats_submit_ms;
-static uint64_t stats_hidden_damage;
+static uint64_t stats_hidden_damage, stats_skipped_windows;
 static int64_t stats_started_ms;
 
 Atom win_type[NUM_WINTYPES];
@@ -163,6 +167,8 @@ static void
 invalidate_shadow(Display *dpy, win *w);
 static void
 add_damage(Display *dpy, XserverRegion damage);
+static void
+add_extents_damage(Display *dpy, win *w);
 static void
 report_stats(void);
 static void
@@ -1106,6 +1112,7 @@ win_extents(Display *dpy, win *w) {
       r.height = sr.y + sr.height - r.y;
     }
   }
+  w->extents_rect = r;
   if(! w->extents){
     w->extents = XFixesCreateRegion(dpy, &r, 1);
   } else {
@@ -1129,8 +1136,9 @@ invalidate_shadow(Display *dpy, win *w) {
   w->shadow_type = SHADOW_UNKNOWN;
 
   if (w->extents) {
-    add_damage(dpy, w->extents);
-    add_damage(dpy, win_extents(dpy, w));
+    add_extents_damage(dpy, w);
+    win_extents(dpy, w);
+    add_extents_damage(dpy, w);
   }
 }
 
@@ -1312,7 +1320,7 @@ win_paint_needed(win* w, CompRect* ignore_reg){
 }
 
 static void
-paint_all(Display *dpy, XserverRegion region) {
+paint_all(Display *dpy, XserverRegion region, CompRect bounds) {
   win *w;
   win *t = 0;
   Bool ignore_region_is_dirty = g_paint_ignore_region_is_dirty;
@@ -1436,16 +1444,25 @@ paint_all(Display *dpy, XserverRegion region) {
       hei = w->a.height;
 #endif
 
-      set_ignore(dpy, NextRequest(dpy));
-      XFixesSetPictureClipRegion(dpy, root_buffer, 0, 0, region);
+      /* Its whole rectangle (border included) misses the damage: the clip,
+       * subtract and composite would change nothing. */
+      int bw2 = w->a.border_width * 2;
+      if (w->a.x < bounds.x2 && w->a.y < bounds.y2
+          && w->a.x + w->a.width + bw2 > bounds.x1
+          && w->a.y + w->a.height + bw2 > bounds.y1) {
+        set_ignore(dpy, NextRequest(dpy));
+        XFixesSetPictureClipRegion(dpy, root_buffer, 0, 0, region);
 
-      set_ignore(dpy, NextRequest(dpy));
-      XFixesSubtractRegion(dpy, region, region, w->border_size);
+        set_ignore(dpy, NextRequest(dpy));
+        XFixesSubtractRegion(dpy, region, region, w->border_size);
 
-      XRenderComposite(
-        dpy, PictOpSrc, w->picture,
-        None, root_buffer, 0, 0, 0, 0,
-        x, y, wid, hei);
+        XRenderComposite(
+          dpy, PictOpSrc, w->picture,
+          None, root_buffer, 0, 0, 0, 0,
+          x, y, wid, hei);
+      } else if (print_stats) {
+        stats_skipped_windows++;
+      }
     }
 
     if (win_needs_second_pass(w)) {
@@ -1584,14 +1601,33 @@ paint_all(Display *dpy, XserverRegion region) {
 #endif // ! MONITOR_REPAINT
 }
 
+/* Add damage that lies inside bounds (x1, y1, x2, y2). */
 static void
-add_damage(Display *dpy, XserverRegion damage) {
+add_damage_bounded(Display *dpy, XserverRegion damage, CompRect bounds) {
   if (all_damage_is_dirty) {
     XFixesUnionRegion(dpy, all_damage, all_damage, damage);
+    if (bounds.x1 < g_damage_bounds.x1) g_damage_bounds.x1 = bounds.x1;
+    if (bounds.y1 < g_damage_bounds.y1) g_damage_bounds.y1 = bounds.y1;
+    if (bounds.x2 > g_damage_bounds.x2) g_damage_bounds.x2 = bounds.x2;
+    if (bounds.y2 > g_damage_bounds.y2) g_damage_bounds.y2 = bounds.y2;
   } else {
     XFixesCopyRegion(dpy, all_damage, damage);
     all_damage_is_dirty = True;
+    g_damage_bounds = bounds;
   }
+}
+
+static void
+add_damage(Display *dpy, XserverRegion damage) {
+  add_damage_bounded(dpy, damage, DAMAGE_BOUNDS_ALL);
+}
+
+/* The window's extents region, as win_extents last set it. */
+static void
+add_extents_damage(Display *dpy, win *w) {
+  const XRectangle *r = &w->extents_rect;
+  add_damage_bounded(dpy, w->extents, (CompRect){
+    r->x, r->y, r->x + r->width, r->y + r->height, 0, 0 });
 }
 
 
@@ -1613,7 +1649,8 @@ add_damage_if_hidden_changed(Window window, bool is_reparent_event) {
   w->hidden_type = hidden_type;
   /* repair_win may have skipped a hidden window's first damage, so it may
    * have no extents yet */
-  add_damage(dpy, w->extents ? w->extents : win_extents(dpy, w));
+  if (!w->extents) win_extents(dpy, w);
+  add_extents_damage(dpy, w);
   clip_changed = True;
   set_paint_ignore_region_dirty();
 }
@@ -1629,6 +1666,7 @@ win_outside_root(const win *w) {
 static void
 repair_win(Display *dpy, win *w) {
   XserverRegion parts;
+  CompRect bounds;
 
   /* The server draws an unredirected window: leave its damage unsubtracted
    * so XDamageReportNonEmpty sends no more events for it until
@@ -1663,6 +1701,9 @@ repair_win(Display *dpy, win *w) {
     parts = win_extents(dpy, w);
     set_ignore(dpy, NextRequest(dpy));
     XDamageSubtract(dpy, w->damage, None, None);
+    bounds = (CompRect){ w->extents_rect.x, w->extents_rect.y,
+      w->extents_rect.x + w->extents_rect.width,
+      w->extents_rect.y + w->extents_rect.height, 0, 0 };
   } else {
     parts = g_xregion_tmp;
     set_ignore(dpy, NextRequest(dpy));
@@ -1670,6 +1711,9 @@ repair_win(Display *dpy, win *w) {
     XFixesTranslateRegion(dpy, parts,
       w->a.x + w->a.border_width,
       w->a.y + w->a.border_width);
+    bounds = (CompRect){ w->a.x, w->a.y,
+      w->a.x + w->a.width + w->a.border_width * 2,
+      w->a.y + w->a.height + w->a.border_width * 2, 0, 0 };
   }
 
   /* Fully occluded at the last paint, and nothing has changed the stacking or
@@ -1683,7 +1727,7 @@ repair_win(Display *dpy, win *w) {
     return;
   }
 
-  add_damage(dpy, parts);
+  add_damage_bounded(dpy, parts, bounds);
   w->damaged = 1;
 }
 
@@ -1833,7 +1877,7 @@ handle_shape_notify(Display *dpy, XShapeEvent *se) {
     XFixesDestroyRegion(dpy, w->border_size);
     w->border_size = None;
   }
-  if (w->extents) add_damage(dpy, w->extents);
+  if (w->extents) add_extents_damage(dpy, w);
   clip_changed = True;
   set_paint_ignore_region_dirty();
 }
@@ -1897,7 +1941,7 @@ finish_unmap_win(Display *dpy, win *w) {
 #endif
 
   if (w->extents != None) {
-    add_damage(dpy, w->extents);
+    add_extents_damage(dpy, w);
   }
 
 #if HAS_NAME_WINDOW_PIXMAP
@@ -2104,7 +2148,7 @@ determine_mode(Display *dpy, win *w) {
   w->mode = mode;
 
   if (w->extents) {
-    add_damage(dpy, w->extents);
+    add_extents_damage(dpy, w);
   }
 }
 
@@ -2314,9 +2358,10 @@ do_configure_win(Display *dpy, win* w){
       ) {
     // both, the old and new window position/size are damaged.
     if (likely(w->extents != None)) {
-      add_damage(dpy, w->extents);
+      add_extents_damage(dpy, w);
     }
-    add_damage(dpy, win_extents(dpy, w));
+    win_extents(dpy, w);
+  add_extents_damage(dpy, w);
   }
 
   clip_changed = True;
@@ -2344,6 +2389,7 @@ handle_ConfigureNotify(Display *dpy, XConfigureEvent *ce) {
           (unsigned short)root_height };
         XFixesSetRegion(dpy, all_damage, &full, 1);
         all_damage_is_dirty = True;
+        g_damage_bounds = DAMAGE_BOUNDS_ALL;
       }
       clip_changed = True;
       set_paint_ignore_region_dirty();
@@ -2858,7 +2904,7 @@ do_paint(Display *dpy){
 
    if (!all_damage_is_dirty) return;
    started_at = get_time_in_milliseconds();
-   paint_all(dpy, all_damage);
+   paint_all(dpy, all_damage, g_damage_bounds);
    if (synchronize) {
      XSync(dpy, False);
    } else {
@@ -2889,16 +2935,17 @@ report_stats(void) {
   if (elapsed < 1000) return;
 
   fprintf(stderr,
-    "fastcompmgr stats: events=%llu damage=%llu paints=%llu hidden-damage=%llu shadows=%llu submit-ms=%llu interval-ms=%lld\n",
+    "fastcompmgr stats: events=%llu damage=%llu paints=%llu hidden-damage=%llu skipped-windows=%llu shadows=%llu submit-ms=%llu interval-ms=%lld\n",
     (unsigned long long)stats_events,
     (unsigned long long)stats_damage_events,
     (unsigned long long)stats_paints,
     (unsigned long long)stats_hidden_damage,
+    (unsigned long long)stats_skipped_windows,
     (unsigned long long)stats_shadow_windows,
     (unsigned long long)stats_submit_ms,
     (long long)elapsed);
   stats_events = stats_damage_events = stats_paints = 0;
-  stats_hidden_damage = 0;
+  stats_hidden_damage = stats_skipped_windows = 0;
   stats_shadow_windows = stats_submit_ms = 0;
   stats_started_ms = now;
 }
@@ -2998,7 +3045,8 @@ redirect_win(Display *dpy, win *w) {
   g_unredir_count--;
   XCompositeRedirectWindow(dpy, w->id, CompositeRedirectManual);
   unredir_rearm_damage(dpy, w);
-  add_damage(dpy, win_extents(dpy, w));
+  win_extents(dpy, w);
+  add_extents_damage(dpy, w);
   clip_changed = True;
   set_paint_ignore_region_dirty();
   if (print_stats)
@@ -3055,7 +3103,8 @@ unredir_unpark_win(Display *dpy, win *w) {
   w->unredir_parked = false;
   unredir_rearm_damage(dpy, w);
   if (w->a.map_state == IsViewable && !w->destroyed) {
-    add_damage(dpy, win_extents(dpy, w));
+    win_extents(dpy, w);
+  add_extents_damage(dpy, w);
     w->damaged = 1;
   }
 }
@@ -3596,7 +3645,7 @@ main(int argc, char **argv) {
     XRectangle root_rect = { .x=0, .y=0,
                              .width=root_width , .height=root_height };
     XFixesSetRegion(dpy, g_xregion_tmp, &root_rect, 1);
-    paint_all(dpy, g_xregion_tmp);
+    paint_all(dpy, g_xregion_tmp, DAMAGE_BOUNDS_ALL);
     if (synchronize) {
       XSync(dpy, False);
     } else {
