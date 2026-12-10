@@ -161,11 +161,12 @@ All options:
     without --unredir-fullscreen.
    --unredir-allow-argb
     With --unredir-fullscreen, a 32-bit ARGB window counts as solid when its
-    window opacity is full (no _NET_WM_WINDOW_OPACITY below opaque, no frame
-    opacity), for the topmost window and the allow zones alike. dunst always
-    draws its popups in an ARGB window, even with transparency=0, so without
-    this every notification composites the game again. A window that really
-    is transparent then shows black where it is transparent. Ignored, with a
+    window opacity is full (no frame opacity, and no _NET_WM_WINDOW_OPACITY
+    below 0xff000000; dunst's 0xffffffa0 counts as opaque), for the topmost
+    window and the allow zones alike. dunst always draws its popups in an
+    ARGB window, even with transparency=0, so without this every
+    notification composites the game again. A window that really is
+    transparent then shows black where it is transparent. Ignored, with a
     warning, without --unredir-fullscreen.
 
 ~~~

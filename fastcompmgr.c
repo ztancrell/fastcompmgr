@@ -119,6 +119,9 @@ Bool win_type_fade[NUM_WINTYPES];
 #define REGISTER_PROP "_NET_WM_CM_S"
 
 #define OPAQUE 0xffffffff
+/* XRender draws at 8-bit alpha, so any opacity with a top byte of 0xff is
+ * drawn fully opaque; dunst's transparency=0 sets 0xffffffa0. */
+#define OPACITY_IS_OPAQUE(o) ((((o) >> 24) & 0xff) == 0xff)
 
 conv *gaussian_map;
 
@@ -1350,7 +1353,7 @@ win_paint_needed(win* w, CompRect* ignore_reg){
     // Same applies to override_redirect windows, which some screenshooter apps employ
     // (s. e.g. xfce4-screenshooter
     // screenshooter-capture.c::get_rectangle_screenshot_composited )
-    if (w->a.map_state != IsViewable || w->destroyed || w->opacity != OPAQUE ||
+    if (w->a.map_state != IsViewable || w->destroyed || !OPACITY_IS_OPAQUE(w->opacity) ||
         w->mode != WINDOW_SOLID || w->a.override_redirect){
       return True;
     }
@@ -1554,7 +1557,7 @@ paint_all(Display *dpy, XserverRegion region, CompRect bounds) {
       }
     }
 
-    if (w->opacity != OPAQUE && !w->alpha_pict) {
+    if (!OPACITY_IS_OPAQUE(w->opacity) && !w->alpha_pict) {
       w->alpha_pict = solid_picture(
         dpy, False, (double)w->opacity / OPAQUE, 0, 0, 0);
     }
@@ -2186,7 +2189,7 @@ determine_mode(Display *dpy, win *w) {
   if (format && format->type == PictTypeDirect
       && format->direct.alphaMask) {
     mode = WINDOW_ARGB;
-  } else if (w->opacity != OPAQUE) {
+  } else if (!OPACITY_IS_OPAQUE(w->opacity)) {
     mode = WINDOW_TRANS;
   } else {
     mode = WINDOW_SOLID;
@@ -3072,7 +3075,7 @@ win_to_unredir(win *w) {
     (pending ? ce->width : w->a.width) + bw * 2,
     (pending ? ce->height : w->a.height) + bw * 2,
     unredir_counts_solid(w->mode == WINDOW_SOLID, w->mode == WINDOW_ARGB,
-                         w->opacity == OPAQUE, HAS_FRAME_OPACITY(w),
+                         OPACITY_IS_OPAQUE(w->opacity), HAS_FRAME_OPACITY(w),
                          unredir_allow_argb),
     w->bypass_compositor };
 }
