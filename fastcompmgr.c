@@ -143,6 +143,13 @@ conv *gaussian_map;
 /* Bounds on what any X client can make us do.  A WM_STATE client sits one or
  * two levels below its frame, and the first known window type wins. */
 #define MAX_CLIENT_DEPTH 8
+/* lean: determine_wintype checks at most MAX_WINTYPE_CHILDREN children per
+ * window and MAX_WINTYPE_NODES windows per lookup, so a window with thousands
+ * of untyped children, or a deep wide tree of them, costs a bounded walk.
+ * Real toplevels have a few children; a type set on a window past either cap
+ * is missed and the window gets the default type. */
+#define MAX_WINTYPE_CHILDREN 64
+#define MAX_WINTYPE_NODES 256
 #define MAX_WINTYPE_ATOMS 32
 #define MAX_EXPOSE_RECTS 256
 
@@ -1058,21 +1065,40 @@ shadow_level(double opacity) {
   return op;
 }
 
+/* XRectangle is 16-bit: a window up to 32767 wide with a 65535 border, plus
+ * its shadow, would wrap. Clamp the edges (computed in int) instead; the
+ * rectangle then covers at least the on-screen part. */
+static XRectangle
+clamp_xrect(int x1, int y1, int x2, int y2) {
+  XRectangle r;
+  if (x1 < SHRT_MIN) x1 = SHRT_MIN;
+  if (x1 > SHRT_MAX) x1 = SHRT_MAX;
+  if (y1 < SHRT_MIN) y1 = SHRT_MIN;
+  if (y1 > SHRT_MAX) y1 = SHRT_MAX;
+  if (x2 < x1) x2 = x1;
+  if (y2 < y1) y2 = y1;
+  if (x2 - x1 > USHRT_MAX) x2 = x1 + USHRT_MAX;
+  if (y2 - y1 > USHRT_MAX) y2 = y1 + USHRT_MAX;
+  r.x = x1;
+  r.y = y1;
+  r.width = x2 - x1;
+  r.height = y2 - y1;
+  return r;
+}
+
 static XserverRegion
 win_extents(Display *dpy, win *w) {
   XRectangle r;
-
-  r.x = w->a.x;
-  r.y = w->a.y;
-  r.width = w->a.width + w->a.border_width * 2;
-  r.height = w->a.height + w->a.border_width * 2;
+  int x1 = w->a.x;
+  int y1 = w->a.y;
+  int x2 = x1 + w->a.width + w->a.border_width * 2;
+  int y2 = y1 + w->a.height + w->a.border_width * 2;
 
   if(unlikely(w->shadow_type == SHADOW_UNKNOWN)){
     w->shadow_type = shadow_find_type(w);
   }
 
   if (shadow_should_render(w->shadow_type)) {
-    XRectangle sr;
     int gsize = gaussian_map->size;
     int win_w = w->a.width + w->a.border_width * 2;
     int win_h = w->a.height + w->a.border_width * 2;
@@ -1117,29 +1143,15 @@ win_extents(Display *dpy, win *w) {
       }
     }
 
-    sr.x = w->a.x + w->shadow_dx;
-    sr.y = w->a.y + w->shadow_dy;
-    sr.width = w->shadow_width;
-    sr.height = w->shadow_height;
+    int sx = w->a.x + w->shadow_dx;
+    int sy = w->a.y + w->shadow_dy;
 
-    if (sr.x < r.x) {
-      r.width = (r.x + r.width) - sr.x;
-      r.x = sr.x;
-    }
-
-    if (sr.y < r.y) {
-      r.height = (r.y + r.height) - sr.y;
-      r.y = sr.y;
-    }
-
-    if (sr.x + sr.width > r.x + r.width) {
-      r.width = sr.x + sr.width - r.x;
-    }
-
-    if (sr.y + sr.height > r.y + r.height) {
-      r.height = sr.y + sr.height - r.y;
-    }
+    if (sx < x1) x1 = sx;
+    if (sy < y1) y1 = sy;
+    if (sx + w->shadow_width > x2) x2 = sx + w->shadow_width;
+    if (sy + w->shadow_height > y2) y2 = sy + w->shadow_height;
   }
+  r = clamp_xrect(x1, y1, x2, y2);
   w->extents_rect = r;
   if(! w->extents){
     w->extents = XFixesCreateRegion(dpy, &r, 1);
@@ -1523,9 +1535,9 @@ paint_all(Display *dpy, XserverRegion region, CompRect bounds) {
         if (w->shadow_type == SHADOW_NOCENTER) {
           // Same result as make_transparent_shadowcenter(): no shadow under the window.
           static XserverRegion shadow_clip;
-          XRectangle wr = { w->a.x, w->a.y,
-            w->a.width + w->a.border_width * 2,
-            w->a.height + w->a.border_width * 2 };
+          XRectangle wr = clamp_xrect(w->a.x, w->a.y,
+            w->a.x + w->a.width + w->a.border_width * 2,
+            w->a.y + w->a.height + w->a.border_width * 2);
           if (!shadow_clip) shadow_clip = XFixesCreateRegion(dpy, 0, 0);
           XFixesSetRegion(dpy, shadow_clip, &wr, 1);
           XFixesSubtractRegion(dpy, shadow_clip, w->border_clip, shadow_clip);
@@ -1854,10 +1866,14 @@ get_wintype_prop(Display * dpy, Window w) {
 
 static wintype
 determine_wintype(Display *dpy, Window w, Window top, int depth) {
+  static int budget; /* windows left to check in this lookup */
   Window root_return, parent_return;
   Window *children = NULL;
   unsigned int nchildren, i;
   wintype type;
+
+  if (depth == 0) budget = MAX_WINTYPE_NODES - 1;
+  else if (budget-- <= 0) return WINTYPE_UNKNOWN;
 
   type = get_wintype_prop(dpy, w);
   if (type != WINTYPE_UNKNOWN) return type;
@@ -1870,7 +1886,7 @@ determine_wintype(Display *dpy, Window w, Window top, int depth) {
     goto free_out;
   }
 
-  for (i = 0; i < nchildren; i++) {
+  for (i = 0; i < nchildren && i < MAX_WINTYPE_CHILDREN; i++) {
     type = determine_wintype(dpy, children[i], top, depth + 1);
     if (type != WINTYPE_UNKNOWN) goto free_out;
   }
@@ -2691,6 +2707,23 @@ error(Display *dpy, XErrorEvent *ev) {
       break;
   }
 
+  /* lean: at most 20 lines per second, so a client racing create/destroy
+   * cannot flood the log; the count of dropped lines is printed with the
+   * next error after the second ends. */
+  static int64_t err_window;
+  static int err_printed, err_dropped;
+  int64_t now = get_time_in_milliseconds();
+  if (now - err_window >= 1000) {
+    if (err_dropped)
+      fprintf(stderr, "%d more X errors suppressed\n", err_dropped);
+    err_window = now;
+    err_printed = err_dropped = 0;
+  }
+  if (err_printed >= 20) {
+    err_dropped++;
+    return 0;
+  }
+  err_printed++;
   fprintf(stderr, "error %d (%s) request %d minor %d serial %lu\n",
       ev->error_code, name, ev->request_code,
       ev->minor_code, ev->serial);
@@ -3317,6 +3350,9 @@ is_forgeable_event(int type) {
     case ReparentNotify:
     case CirculateNotify:
     case Expose:
+    case FocusIn:
+    case FocusOut:
+    case PropertyNotify:
       return True;
     default:
       return False;
