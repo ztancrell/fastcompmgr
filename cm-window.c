@@ -21,6 +21,12 @@ typedef struct _AtomArr {
 _Static_assert (sizeof(Atom) == sizeof(long),
                 "_query_atom_values depends on long-sized atom. See XGetWindowProperty");
 
+/* lean: atom lists are read up to MAX_QUERY_ATOMS; atoms past the cap are
+ * ignored. Real clients set a handful (EWMH defines ~13 states); without a
+ * cap a client could grow its own list and make every PropertyNotify
+ * re-read all of it. Raise it if a real client ever needs more. */
+#define MAX_QUERY_ATOMS 64
+
 static AtomArr _query_atom_values(Window window, Atom property) {
   Atom actual_type;
   int actual_format;
@@ -29,7 +35,7 @@ static AtomArr _query_atom_values(Window window, Atom property) {
   AtomArr ret;
 
   set_ignore(g_dpy, NextRequest(g_dpy));
-  int result = XGetWindowProperty(g_dpy, window, property, 0, (~0L), False,
+  int result = XGetWindowProperty(g_dpy, window, property, 0, MAX_QUERY_ATOMS, False,
                                   XA_ATOM, &actual_type, &actual_format,
                                   &n_items, &bytes_after, (unsigned char**)&atoms);
   if(result != Success || atoms == NULL){

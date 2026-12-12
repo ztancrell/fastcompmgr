@@ -128,6 +128,8 @@
   do {                                                                           \
   const size_t sizeof_t = sizeof( typeof(*(BUF)->elems));                        \
   typeof((BUF)->elems) ELEMS = (typeof((BUF)->elems))calloc(BUFSIZE+1,sizeof_t); \
+  /* On allocation failure the buffer is left unchanged (callers check full). */ \
+  if(ELEMS){                                                                     \
   int NEW_END;                                                                   \
   if(isBufferEmpty(BUF)){                                                        \
     NEW_END = 0;                                                                 \
@@ -148,6 +150,7 @@
   (BUF)->end = NEW_END;                                                          \
   (BUF)->elems = (ELEMS);                                                        \
   (BUF)->size = (BUFSIZE);                                                       \
+  }                                                                              \
 } while(0)
 
 

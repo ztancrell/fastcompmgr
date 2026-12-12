@@ -16,6 +16,9 @@ static IgnoreErrRingbuf* p_ignore_ringbuf = &ignore_ringbuf;
 void set_ignore(Display *dpy, unsigned long sequence) {
   if(unlikely(isBufferFull(p_ignore_ringbuf))) {
     bufferIncrease(p_ignore_ringbuf, p_ignore_ringbuf->size*2);
+    /* Out of memory: skip the entry. The error, if any, is printed
+     * instead of ignored. */
+    if(unlikely(isBufferFull(p_ignore_ringbuf))) return;
   }
   bufferWrite(p_ignore_ringbuf, sequence);
 }

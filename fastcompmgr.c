@@ -2039,7 +2039,9 @@ static bool is_gtk_frame_extent(Display *dpy, Window w){
   unsigned char *data = NULL;
   int result;
 
-  result = XGetWindowProperty(dpy, w, atom_gtk_frame_extents, 0, LONG_MAX,
+  /* The property is 4 CARDINALs: read only those, so a huge value costs
+   * nothing; anything longer, shorter or of another type is not a frame. */
+  result = XGetWindowProperty(dpy, w, atom_gtk_frame_extents, 0, 4,
     false, XA_CARDINAL, &type, &format, &nitems, &after, (unsigned char **)&data);
   if (result == Success && data != NULL) {
     bool valid = type == XA_CARDINAL && format == 32 && nitems == 4 && after == 0;
@@ -2457,12 +2459,14 @@ circulate_win(Display *dpy, XCirculateEvent *ce) {
   clip_changed = True;
 }
 
+/* Frees exactly the entry `target`. Matching by XID could free a different
+ * destroyed entry with the same id while its fade is still queued. */
 static void
-finish_destroy_win(Display *dpy, Window id) {
+finish_destroy_win(Display *dpy, win *target) {
   win **prev, *w;
 
   for (prev = &list; (w = *prev); prev = &w->next) {
-    if (w->id == id && w->destroyed) {
+    if (w == target) {
       finish_unmap_win(dpy, w);
       *prev = w->next;
 
@@ -2512,7 +2516,7 @@ finish_destroy_win(Display *dpy, Window id) {
 #if HAS_NAME_WINDOW_PIXMAP
 static void
 destroy_callback(Display *dpy, win *w) {
-  finish_destroy_win(dpy, w->id);
+  finish_destroy_win(dpy, w);
 }
 #endif
 
@@ -2535,7 +2539,7 @@ destroy_win(Display *dpy, Window id, Bool fade) {
   } else
 #endif
   {
-    finish_destroy_win(dpy, id);
+    finish_destroy_win(dpy, w);
   }
 }
 
