@@ -32,6 +32,6 @@ jobs:
       - name: Install build dependencies
         run: |
           pacman -Syu --noconfirm --needed base-devel git glibc libx11 libxcomposite libxdamage libxext \
-            libxfixes libxrandr libxrender
+            libxfixes libxpresent libxrandr libxrender
       - name: Build
         run: make -j"$(nproc)" PREFIX=/usr
