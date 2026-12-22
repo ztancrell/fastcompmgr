@@ -1,6 +1,6 @@
 # Homestead fork only: builds fastcompmgr on Arch as zpt-artix's fastcompmgr-homestead PKGBUILD does
-# (same deps and make flags). Build only. Runs on push to master (not for docs-only pushes), weekly,
-# and by hand.
+# (same make flags; deps come from the Makefile's PACKAGES). Build only. Runs on push to master (not
+# for docs-only pushes), weekly, and by hand.
 name: fork-ci
 on:
   push:
@@ -28,10 +28,18 @@ jobs:
     timeout-minutes: 30
     container: archlinux:latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Install build dependencies
         run: |
-          pacman -Syu --noconfirm --needed base-devel git glibc libx11 libxcomposite libxdamage libxext \
-            libxfixes libxpresent libxrandr libxrender
+          pacman -Syu --noconfirm --needed base-devel git
+          pacman -Fy
+          # Ask pacman which package ships each library in the Makefile's PACKAGES.
+          pkgs=()
+          for pc in $(make -s --eval='print-packages:; @echo $(PACKAGES)' print-packages); do
+            pkg=$(pacman -Fq "usr/lib/pkgconfig/$pc.pc" "usr/share/pkgconfig/$pc.pc" | head -n1) || true
+            [ -n "$pkg" ] || { echo "::error::no Arch package provides $pc.pc"; exit 1; }
+            pkgs+=("$pkg")
+          done
+          pacman -S --noconfirm --needed "${pkgs[@]}"
       - name: Build
         run: make -j"$(nproc)" PREFIX=/usr
