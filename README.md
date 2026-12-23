@@ -1,6 +1,7 @@
 # fastcompmgr
 
-> *AI-assisted*: my changes in this fork. I direct, test and ship; AI helps with the work. [My other projects and their tags](https://github.com/ztancrell)
+> [!NOTE]
+> **AI-assisted fork changes** <sup>[About my tags](https://github.com/ztancrell)</sup>
 
 __fastcompmgr__ is a _fast_ compositor for X, a fork of an early version
 of __Compton__ which is a fork of __xcompmgr-dana__ which is a fork
